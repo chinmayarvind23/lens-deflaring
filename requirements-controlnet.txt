@@ -1,0 +1,14 @@
+# Install torch==2.5.1 and torchvision==0.20.1 for your CUDA runtime first.
+diffusers==0.25.1
+transformers==4.38.0
+huggingface-hub==0.25.1
+peft==0.9.0
+accelerate==0.27.2
+numpy==1.26.4
+Pillow>=10.2,<12
+pillow-heif>=0.18,<1
+einops==0.8.0
+opencv-python-headless==4.10.0.84
+lpips==0.1.4
+PyYAML>=6,<7
+pytest>=8,<9

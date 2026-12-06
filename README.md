@@ -1,1 +1,102 @@
-# lens-deflaring
+# LUCID ControlNet fine-tuning
+
+Fine-tune a ControlNet branch on paired nighttime input and corrected target images while keeping the pretrained LUCID model frozen. The upstream [LUCID repository](https://github.com/frakenation/LUCID) is pinned as the `code/LUCID` submodule.
+
+The new branch copies the **loaded LUCID denoising U-Net encoder and middle block**, including its trained weights and adapters. It keeps LUCID's two-state attention, encodes the original input as a spatial condition, and injects 12 skip residuals plus one middle residual through zero-initialized convolutions. This follows the encoder-copy architecture in [ControlNet, section 3.2](https://arxiv.org/abs/2302.05543). The VAE, text encoder, flare-disentanglement network, and original U-Net remain frozen. Image-loss gradients still pass through the frozen decoders to the new branch.
+
+This experiment uses LUCID's positive restoration mode, timestep 199, and no classifier-free guidance. Ground truth is used only for the loss. Fresh zero convolutions preserve the base prediction for the same random draws; the copied encoder begins receiving gradients after those output convolutions start learning.
+
+## Setup
+
+Run from this repository's root. Windows PowerShell:
+
+```powershell
+git submodule update --init --recursive
+py -3.11 -m venv .venv
+.venv/Scripts/python.exe -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+.venv/Scripts/python.exe -m pip install -r requirements-controlnet.txt
+.venv/Scripts/python.exe scripts/download_checkpoints.py
+```
+
+On Linux, use `python3.11` and `.venv/bin/python`. Select the PyTorch wheel appropriate to the machine; the installed Windows environment uses CUDA 12.4 wheels. The dependency versions are pinned to the APIs used by the upstream LUCID attention implementation. Install this project's requirements rather than upgrading diffusers independently.
+
+The downloader fetches the [official LUCID and flare checkpoints](https://huggingface.co/OpticAI/LUCID) and [SD-Turbo](https://huggingface.co/stabilityai/sd-turbo), recording exact repository revisions in `code/LUCID/checkpoints/download_manifest.json`. Rerunning it resumes or reuses downloads. Add `--ranged_download` if large transfers stall; this uses resumable chunks and verifies large files against their Hub SHA256. Downloaded weights are locally excluded from the submodule's Git status. The default layout is:
+
+```text
+code/LUCID/checkpoints/
+  LUCID_main/model_40000.pkl
+  Flare_Disentangle/latest.pth
+  sd-turbo/{scheduler,tokenizer,text_encoder,unet,vae}/
+```
+
+Use `--base_model_name_or_path`, `--lucid_checkpoint`, and `--flare_checkpoint` to override these paths. `--local_files_only` prevents model-loader downloads. LPIPS separately downloads its VGG feature weights on first use; `--lambda_lpips 0` disables that loss and download.
+
+## Paired data
+
+```text
+data/
+  train/
+    input/scene_001.jpg
+    gt/scene_001.png
+    mask/scene_001.png       # optional: white sign region, black elsewhere
+    control/scene_001.jpg    # optional; defaults to the input photo
+  val/
+    input/scene_101.jpg
+    gt/scene_101.png
+```
+
+Names match by relative path without extension, including nested subdirectories. Every supplied directory must have exactly the same keys and oriented image dimensions. Duplicate stems, missing pairs, and controls that directly alias target files are rejected. RGB, HEIC/HEIF, and EXIF orientation are supported. Inputs and targets are in separate directories.
+
+Training applies the same resize and random square crop to input, target, control, and mask. It never flips text or arrows. Validation/inference resize the entire image to the requested square resolution; inference then resizes the restored image back to its original dimensions. This preserves file dimensions, but it is not native-resolution or tiled inference.
+
+For corrected pseudo-ground truth, verify sign text, digits, and arrow direction using the original photo or independent evidence. Split by physical sign/location before augmentation. The existing unpaired photos alone cannot supply the required target directory.
+
+## Train
+
+Basic paired fine-tuning:
+
+```powershell
+.venv/Scripts/python.exe train_controlnet.py --input_dir data/train/input --target_dir data/train/gt --val_dir data/val --output_dir runs/signs --resolution 512 --batch_size 1 --gradient_accumulation_steps 4 --learning_rate 5e-6 --mixed_precision fp16 --gradient_checkpointing --max_steps 1000
+```
+
+Omit `--val_dir` until you have held-out pairs. If you have sign masks, add:
+
+```text
+--mask_dir data/train/mask --lambda_sign 5 --lambda_outside 1
+```
+
+The objective is full-image MSE (`--lambda_l2 1`) plus VGG LPIPS (`--lambda_lpips 1`), with optional region-normalized sign MSE and outside-region MSE against frozen LUCID. The outside target uses the **same preprocessing, VAE sample, and scheduler noise** as the adapted prediction. Masks are training supervision, not inference conditions. No OCR loss is included.
+
+Only ControlNet parameters enter AdamW. The frozen VAE and flare network run in FP32 even under mixed precision: the released flare checkpoint's BatchNorm statistics exceed FP16's numeric range. Accumulation continues across epoch boundaries; `--max_steps` counts successful optimizer updates. `--controlnet_checkpoint runs/signs/controlnet-001000.pt` warm-starts branch weights with a **new optimizer**, rather than resuming optimizer state. Checkpoints contain only the branch weights plus configuration/metadata; the frozen base checkpoints remain required.
+
+Outputs:
+
+- `config.json`: arguments used for this run.
+- `train.jsonl`: loss components per optimizer update.
+- `controlnet-000250.pt`, etc.: branch weights, saved every `--checkpointing_steps` and at the final step.
+- `validation/step-000250/`: input | frozen LUCID | adapted LUCID | target panels and MSE metrics.
+
+Use a new `--output_dir` for each experiment. The full copied encoder is large: mixed precision reduces frozen-weight storage, but the trainable branch and AdamW states remain float32. The local 8 GB GPU is suitable for small smoke checks; **512-pixel training is not guaranteed to fit**. Gradient checkpointing and batch size 1 help, but reducing resolution does not reduce optimizer-state memory. Use a larger GPU if needed. CPU execution is supported with `--mixed_precision no`.
+
+For multiple GPUs on Linux, launch with Accelerate, for example `accelerate launch --num_processes 2 train_controlnet.py ...`. Do not use PyTorch `DataParallel`: splitting the flattened state batch can separate a scene's paired states.
+
+## Inference
+
+```powershell
+.venv/Scripts/python.exe infer_controlnet.py --input_dir data/test/input --controlnet_checkpoint runs/signs/controlnet-001000.pt --output_dir runs/signs-test --mixed_precision fp16 --save_baseline
+```
+
+Restored images appear under `runs/signs-test/restored/` with original dimensions and nested names. `baseline/` contains matching frozen-LUCID predictions when `--save_baseline` is used. Omit `--controlnet_checkpoint` to run base LUCID. `--conditioning_scale 0` also disables the branch. Use the training prompt, timestep, color-fix setting, resolution, and base checkpoints at inference; saved metadata records them. If a separate control modality was used for training, supply the same modality through `--control_dir` at inference.
+
+## Verification
+
+```powershell
+.venv/Scripts/python.exe -m pytest tests -q
+.venv/Scripts/python.exe scripts/smoke_controlnet.py --device cuda --mixed_precision fp16 --resolution 64 --backward
+```
+
+The tests use small models and synthetic data without downloading weights. They check initial equality with the frozen path, residual count and shapes, independent adapter copies, scene isolation, gradients through frozen decoders, unchanged base parameters, checkpoint round trips, pair alignment, loss normalization, accumulation, and inference output dimensions. The separate smoke script uses the actual downloaded pretrained models and synthetic tensors solely to verify integration; it does not establish restoration quality.
+
+Local verification on 2026-12-06: **69 tests passed**, and the official pretrained CUDA FP16 smoke passed at 64×64 with a backward pass and one SGD update. Initial adapted/base difference was exactly zero; all frozen parameters remained hash-identical. Peak CUDA allocation was 5.94 GB. The detailed report is in `runs/smoke-fp16-fixed/report.json`; this small SGD check does not establish that full-resolution AdamW training fits in 8 GB.
+
+Evaluate sign quality on held-out real images using exact text match, character error rate, digit/symbol/arrow accuracy, and readable signs made incorrect. Image MSE/LPIPS against composite targets cannot establish that sign content is correct.
