@@ -1,0 +1,3 @@
+[submodule "code/LUCID"]
+	path = code/LUCID
+	url = https://github.com/frakenation/LUCID.git
