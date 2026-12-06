@@ -30,6 +30,8 @@ def parse_args():
     parser.add_argument("--batch_size", type=int, default=1)
     parser.add_argument("--gradient_accumulation_steps", type=int, default=1)
     parser.add_argument("--mixed_precision", choices=["no", "fp16", "bf16"], default="no")
+    parser.add_argument("--cpu", action="store_true", help="Force CPU execution even when CUDA is available")
+    parser.add_argument("--cpu_threads", type=int, help="Number of PyTorch CPU compute threads")
     parser.add_argument("--gradient_checkpointing", action="store_true")
     parser.add_argument("--max_steps", type=int, default=1000)
     parser.add_argument("--checkpointing_steps", type=int, default=250)
@@ -54,6 +56,8 @@ def parse_args():
     if (not math.isfinite(args.learning_rate) or not math.isfinite(args.max_grad_norm)
             or args.learning_rate <= 0 or args.num_workers < 0 or args.max_grad_norm <= 0):
         parser.error("learning_rate/max_grad_norm must be positive and num_workers nonnegative")
+    if args.cpu_threads is not None and args.cpu_threads < 1:
+        parser.error("--cpu_threads must be positive")
     return args
 
 
@@ -92,11 +96,14 @@ def validate(model, dataset, accelerator, args, step):
 
 def main():
     args = parse_args()
+    if args.cpu_threads is not None:
+        torch.set_num_threads(args.cpu_threads)
     # Continue accumulation across epoch boundaries, including very small datasets.
     accumulation = GradientAccumulationPlugin(num_steps=args.gradient_accumulation_steps,
                                                sync_with_dataloader=False)
-    accelerator = Accelerator(mixed_precision=args.mixed_precision,
+    accelerator = Accelerator(cpu=args.cpu, mixed_precision=args.mixed_precision,
                               gradient_accumulation_plugin=accumulation)
+    accelerator.print(f"Training device: {accelerator.device}; CPU threads: {torch.get_num_threads()}", flush=True)
     if accelerator.device.type != "cuda" and args.mixed_precision != "no":
         raise ValueError("Use --mixed_precision no on CPU")
     set_seed(args.seed)

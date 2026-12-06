@@ -30,6 +30,8 @@ def make_image(path, size=(64, 64), color=(127, 127, 127)):
     ["--validation_steps", "0"],
     ["--learning_rate", "0"],
     ["--num_workers", "-1"],
+    ["--cpu_threads", "0"],
+    ["--cpu_threads", "-1"],
     ["--max_grad_norm", "0"],
     ["--lambda_l2", "-1"],
     ["--lambda_l2", "0", "--lambda_lpips", "0"],
@@ -97,15 +99,26 @@ def test_training_accumulates_updates_saves_and_validates(monkeypatch, tmp_path)
     model = TinyRestorer()
     monkeypatch.setattr(train_controlnet, "LUCIDControlNetModel", lambda **kwargs: model)
     accelerator_type = train_controlnet.Accelerator
-    monkeypatch.setattr(train_controlnet, "Accelerator", lambda **kwargs: accelerator_type(cpu=True, **kwargs))
+    accelerator_arguments = []
+    def make_accelerator(**kwargs):
+        accelerator_arguments.append(dict(kwargs))
+        kwargs["cpu"] = True
+        return accelerator_type(**kwargs)
+    monkeypatch.setattr(train_controlnet, "Accelerator", make_accelerator)
     output = tmp_path / "run"
     set_arguments(monkeypatch, "train_controlnet.py", "--input_dir", tmp_path / "input",
                   "--target_dir", tmp_path / "gt", "--val_dir", tmp_path / "val",
                   "--output_dir", output, "--resolution", "64", "--lambda_lpips", "0",
                   "--max_steps", "2", "--gradient_accumulation_steps", "2",
                   "--learning_rate", "0.01", "--checkpointing_steps", "1",
-                  "--validation_steps", "1")
-    train_controlnet.main()
+                  "--validation_steps", "1", "--cpu", "--cpu_threads", "2")
+    previous_threads = torch.get_num_threads()
+    try:
+        train_controlnet.main()
+        assert torch.get_num_threads() == 2
+    finally:
+        torch.set_num_threads(previous_threads)
+    assert accelerator_arguments[0]["cpu"] is True
     updates = [call for call in model.history if call["training"]]
     assert len(updates) == 4
     assert updates[0]["weight"] == updates[1]["weight"]
