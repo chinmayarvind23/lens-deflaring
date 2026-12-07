@@ -68,7 +68,7 @@ from datetime import datetime, timezone
 import json, math, os, shlex, shutil, signal, stat, subprocess, sys, zipfile
 
 DATA_SOURCE = "drive_folder" # @param ["drive_folder", "drive_zip", "upload_zip"]
-DATA_PATH = "/content/drive/MyDrive/lucid-data" # @param {type:"string"}
+DATA_PATH = "/content/drive/MyDrive/lucid/data" # @param {type:"string"}
 INPUT_SUBDIR = "input" # @param {type:"string"}
 TARGET_SUBDIR = "output" # @param {type:"string"}
 VAL_SUBDIR = "val" # @param {type:"string"}
@@ -80,8 +80,8 @@ RESOLUTION = 512 # @param {type:"integer"}
 BATCH_SIZE = 1 # @param {type:"integer"}
 GRADIENT_ACCUMULATION = 4 # @param {type:"integer"}
 LEARNING_RATE = 0.000005 # @param {type:"number"}
-CHECKPOINT_EVERY = 100 # @param {type:"integer"}
-VALIDATE_EVERY = 100 # @param {type:"integer"}
+CHECKPOINT_EVERY = 250 # @param {type:"integer"}
+VALIDATE_EVERY = 50 # @param {type:"integer"}
 PRECISION = "auto" # @param ["auto", "fp16", "bf16"]
 PROMPT = "enhance this low-light image" # @param {type:"string"}
 SEED = 42 # @param {type:"integer"}
@@ -566,7 +566,7 @@ markdown("finish", """
 Everything above is saved to your Drive run folder. The downloaded base models and local data
 copies are temporary and can be downloaded/prepared again in a new Colab session.
 The final cell also packages this run's checkpoints, logs, plots, and metadata into
-`/content/artifacts.zip` and copies it to **`/content/drive/MyDrive/artifacts.zip`**.
+`/content/artifacts.zip` and copies it to **`/content/drive/MyDrive/lucid/artifacts/artifacts.zip`**.
 That fixed archive filename is replaced each time either notebook exports a run; the separate
 timestamped Drive run folders remain available.
 
@@ -623,13 +623,14 @@ def pack_artifacts(run_dir, archive_path):
 
 
 ARTIFACTS_ZIP = pack_artifacts(RUN_DIR, Path("/content/artifacts.zip"))
-DRIVE_ARTIFACTS_ZIP = Path("/content/drive/MyDrive/artifacts.zip")
-if not DRIVE_ARTIFACTS_ZIP.parent.is_dir():
+DRIVE_ARTIFACTS_ZIP = Path("/content/drive/MyDrive/lucid/artifacts/artifacts.zip")
+if not DRIVE_ARTIFACTS_ZIP.parents[1].is_dir():  # /content/drive/MyDrive
     raise FileNotFoundError("Google Drive is not mounted; rerun the Drive setup cell")
+DRIVE_ARTIFACTS_ZIP.parent.mkdir(parents=True, exist_ok=True)
 print("Copying to", DRIVE_ARTIFACTS_ZIP, "(replaces any previous artifacts.zip)")
 # Both IPython and Colab set _exit_code for ! commands; never report a failed copy as saved.
 get_ipython().user_ns["_exit_code"] = None
-!cp /content/artifacts.zip "/content/drive/MyDrive/"
+!cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"
 if get_ipython().user_ns.get("_exit_code") != 0:
     raise RuntimeError("Copy to Google Drive failed. Your per-run artifacts remain in " + str(RUN_DIR))
 if (not DRIVE_ARTIFACTS_ZIP.is_file()

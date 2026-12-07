@@ -26,8 +26,8 @@ def source(identifier):
 
 
 def python_source(identifier):
-    return source(identifier).replace('!cp /content/artifacts.zip "/content/drive/MyDrive/"',
-        'get_ipython().system(\'cp /content/artifacts.zip "/content/drive/MyDrive/"\')')
+    return source(identifier).replace('!cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"',
+        'get_ipython().system(\'cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"\')')
 
 
 def literal(identifier, name):

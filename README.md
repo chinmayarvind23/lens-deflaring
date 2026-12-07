@@ -86,7 +86,7 @@ Keep the data splits, resolution, restoration settings, and training budget cons
 | LANTERN with learned geographic guidance | [LUCID_ControlNet_Geographic_Colab.ipynb](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb) |
 
 1. Upload the notebook to Colab and select a GPU runtime. An A100 with High-RAM is preferable when available.
-2. Set the data path and input/target folder names in the first cell. Defaults are `input/` and `output/`; data may be a Drive folder, a ZIP on Drive, or an uploaded ZIP.
+2. Set the data path and input/target folder names in the first cell. Defaults are `input/` and `output/` under `MyDrive/lucid/data/`; data may be a Drive folder, a ZIP on Drive, or an uploaded ZIP.
 3. For the geographic notebook, provide input-image GPS metadata or a `locations.csv` alongside the paired folders.
 4. Choose **Run all** and authorize the Google Drive mount when prompted.
 
@@ -106,10 +106,10 @@ Checkpoints, logs, plots, and comparison images are saved directly into timestam
 Both final cells package the current run into `/content/artifacts.zip` and execute:
 
 ```python
-!cp /content/artifacts.zip "/content/drive/MyDrive/"
+!cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"
 ```
 
-This saves **My Drive/artifacts.zip**. Later exports replace that ZIP while preserving the timestamped run folders. The export supports ZIP64 and checks disk space and copy success.
+This saves **My Drive/lucid/artifacts/artifacts.zip**. Later exports replace that ZIP while preserving the timestamped run folders. The export supports ZIP64 and checks disk space and copy success.
 
 ## Data and supervision
 

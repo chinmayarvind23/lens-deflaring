@@ -32,8 +32,8 @@ def source(identifier):
 
 def python_source(identifier):
     # The one requested Colab shell line is transformed exactly as IPython does.
-    return source(identifier).replace('!cp /content/artifacts.zip "/content/drive/MyDrive/"',
-        'get_ipython().system(\'cp /content/artifacts.zip "/content/drive/MyDrive/"\')')
+    return source(identifier).replace('!cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"',
+        'get_ipython().system(\'cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"\')')
 
 
 def literal(identifier, variable):
@@ -83,7 +83,7 @@ def test_both_notebooks_end_with_requested_drive_export_cell():
         assert last["id"] == "export-artifacts" and last["cell_type"] == "code"
         code = "".join(last["source"]) if isinstance(last["source"], list) else last["source"]
         assert code == source("export-artifacts")
-        assert '\n!cp /content/artifacts.zip "/content/drive/MyDrive/"\n' in code
+        assert '\n!cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"\n' in code
 
 
 def test_export_archives_all_run_artifacts_with_zip64_without_changing_sources(tmp_path, monkeypatch):
@@ -149,7 +149,7 @@ def test_final_export_cell_copies_to_drive_and_rejects_failed_cp(tmp_path, retur
             self.user_ns["_exit_code"] = returncode
     namespace["get_ipython"] = lambda: Shell()
     code = python_source("export-artifacts").replace('Path("/content/artifacts.zip")',
-        f"Path({str(local_zip)!r})").replace('Path("/content/drive/MyDrive/artifacts.zip")',
+        f"Path({str(local_zip)!r})").replace('Path("/content/drive/MyDrive/lucid/artifacts/artifacts.zip")',
         f"Path({str(drive_zip)!r})")
     if returncode:
         with pytest.raises(RuntimeError, match="Copy to Google Drive failed"):
@@ -158,7 +158,7 @@ def test_final_export_cell_copies_to_drive_and_rejects_failed_cp(tmp_path, retur
     else:
         exec(compile(code, "export-cell", "exec"), namespace)
         assert drive_zip.read_bytes() == local_zip.read_bytes()
-    assert calls == ['cp /content/artifacts.zip "/content/drive/MyDrive/"']
+    assert calls == ['cp /content/artifacts.zip "/content/drive/MyDrive/lucid/artifacts/"']
 
 
 def test_remote_revision_contains_every_required_model_file():
