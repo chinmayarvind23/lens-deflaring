@@ -1,30 +1,139 @@
-# LUCID ControlNet fine-tuning
+# LANTERN
 
-Fine-tune a ControlNet branch on paired nighttime input and corrected target images while keeping the pretrained LUCID model frozen. The upstream [LUCID repository](https://github.com/frakenation/LUCID) is pinned as the `code/LUCID` submodule.
+**Location-Aware Nighttime Text Enhancement and Restoration Network**
 
-The new branch copies the **loaded LUCID denoising U-Net encoder and middle block**, including its trained weights and adapters. It keeps LUCID's two-state attention, encodes the original input as a spatial condition, and injects 12 skip residuals plus one middle residual through zero-initialized convolutions. This follows the encoder-copy architecture in [ControlNet, section 3.2](https://arxiv.org/abs/2302.05543). The VAE, text encoder, flare-disentanglement network, and original U-Net remain frozen. Image-loss gradients still pass through the frozen decoders to the new branch.
+*Geographic guidance for faithful nighttime street-sign restoration.*
 
-This experiment uses LUCID's positive restoration mode, timestep 199, and no classifier-free guidance. Ground truth is used only for the loss. Fresh zero convolutions preserve the base prediction for the same random draws; the copied encoder begins receiving gradients after those output convolutions start learning.
+This repository contains code for LANTERN, a research framework for studying street-sign detail preservation during nighttime lens flare removal using LUCID, ControlNet fine-tuning, and learned geographic guidance.
 
-## Setup
+**Chinmay Arvind and Prashant Rao** · CSCI 5561 course project
 
-### Google Colab Pro
+[Project proposal](docs/CSCI%205561%20Project%20Proposal.pdf) · [Research notes](docs/Ideation.pdf) · [Standard notebook](notebooks/LUCID_ControlNet_Colab.ipynb) · [Geographic notebook](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb)
 
-Open [notebooks/LUCID_ControlNet_Colab.ipynb](notebooks/LUCID_ControlNet_Colab.ipynb) using **Colab → File → Upload notebook**. Choose a GPU runtime (prefer A100 and High-RAM when available), set the data path in the first cell, and run all cells. Data can come from a Drive folder, a ZIP on Drive, or an uploaded ZIP. Default data folders are `input/` and `output/`; optional `val/` contains held-out pairs. Change the folder fields for layouts such as `train/input` and `train/gt`.
+> **Research question:** Can geographic context help remove nighttime lens flare while preserving the correct text, numbers, and symbols on street signs?
 
-The notebook clones this project's published revision and its LUCID submodule, creates an isolated Python 3.11 environment, installs the pinned dependencies, downloads all model weights, validates/prepares the data, trains, saves checkpoints directly to Drive, and reloads the final checkpoint to display labeled comparisons. It contains its data-preparation helper, so uploading the notebook alone is sufficient; no local Python files or unpushed helpers are needed. Original images are unchanged. Single-pair name matching and same-aspect resizing are explicit settings; the data manifest records every change. The default training resolution is 512. The displayed epoch estimate accounts for dataset size, batch size, and gradient accumulation.
+The training and inference pipelines are implemented and have passed local execution checks. Comparative restoration quality, sign accuracy, and the benefit of geographic guidance remain to be evaluated.
 
-The notebook is validated locally with executable helper and command tests; a hosted Colab GPU session has not been run here. [Colab hardware availability varies](https://research.google.com/colaboratory/faq.html), including for Pro. Training checkpoints contain branch weights only; continuing from one starts a new optimizer.
+## Motivation
 
-Both notebooks finish with an export cell that packages the current run into `/content/artifacts.zip` and runs `!cp /content/artifacts.zip "/content/drive/MyDrive/"`. The resulting file is **My Drive/artifacts.zip**; a later export replaces that fixed-name archive. The timestamped run folders remain saved independently: standard runs under `/content/drive/MyDrive/lucid-controlnet-runs/`, geographic runs under `/content/drive/MyDrive/lucid-geographic-runs/`. The export checks disk space, supports ZIP64 for large checkpoints, and checks the copy result.
+Lens flare can obscure a speed limit, street name, or directional arrow. Restoration can make a scene look cleaner while changing the information on the sign. For this project, **a sharper sign with an incorrect letter, number, or symbol is a failed restoration**.
 
-To regenerate the notebook after changing its source/helper: `python scripts/build_colab_notebook.py`.
+The [proposal](docs/CSCI%205561%20Project%20Proposal.pdf) investigates three questions:
 
-### Colab with learned geographic guidance
+1. **Geographic guidance:** Does a learned location embedding improve sign preservation compared with the same restoration model without that guidance?
+2. **Exposure and readability:** How do exposure changes affect the readability and correctness of restored signs?
+3. **Practical inference:** What are the inference-time and GPU-memory costs?
 
-Open [notebooks/LUCID_ControlNet_Geographic_Colab.ipynb](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb) for the **fine-tuned + geographic embedding** experiment. Select a GPU runtime, provide paired images and their capture coordinates, set the data path, then **Run all** and approve the Drive mount. This separate notebook clones pinned LUCID and [OSMGraphCLIP](https://github.com/d-michail/osmgraphclip) sources, downloads their weights, generates location vectors, trains at 512×512, saves to Drive, and reloads the geographic checkpoint for previews. It embeds the complete geographic runtime code with SHA256 hashes, so uploading this notebook alone works even before these source changes are published.
+LANTERN extends pretrained LUCID with a trainable ControlNet branch and optional OSMGraphCLIP conditioning. Explicit map queries, exposure ablations, distillation, and edge deployment remain proposed extensions.
 
-The default `LOCATION_SOURCE = "auto"` uses `locations.csv` alongside `input/` and `output/` when it exists; otherwise it extracts capture GPS from the original input photos' EXIF metadata, including HEIC. A missing coordinate stops the run rather than substituting a location. You can explicitly select CSV or EXIF mode. If you supply validation pairs, the same rule applies inside `val/`. Each supplied CSV must have exactly one row per input image:
+## Method
+
+### Frozen restoration backbone
+
+[LUCID](https://github.com/frakenation/LUCID) supplies the pretrained nighttime restoration pipeline, including flare disentanglement, SD-Turbo, and mixing-state attention. The original flare-disentanglement network, VAE, text encoder, and denoising U-Net remain frozen during fine-tuning.
+
+The current wrapper uses positive restoration mode, timestep 199, and no classifier-free guidance. Exposure-control experiments are a separate part of the research plan.
+
+### Trainable ControlNet branch
+
+Following [ControlNet](https://arxiv.org/abs/2302.05543), the branch copies the **encoder/down blocks and middle block of LUCID's loaded SD-Turbo denoising U-Net**, preserving its trained adapters and two-state attention. The copied component is the denoising U-Net encoder, not the flare-separation network, VAE encoder, or decoder.
+
+The input photograph supplies the control image. **Zero-initialized 1×1 convolutions** connect the new branch to the frozen U-Net through 12 skip residuals and one middle residual. Initially, these zero outputs preserve the frozen prediction for identical random draws. Fine-tuning updates the copied encoder and middle block, the control-image encoder, and the residual heads.
+
+This is a full ControlNet encoder copy, with substantially greater memory requirements than a small standalone adapter.
+
+### Learned geographic guidance
+
+The geographic variant uses the frozen coordinate encoder from [OSMGraphCLIP](https://github.com/d-michail/osmgraphclip). Capture coordinates become a normalized **256-dimensional location embedding**. A trainable projection feeds this vector into the copied ControlNet encoder and middle block through their time-conditioning features.
+
+Coordinates come from input-image EXIF GPS or a supplied CSV. The encoder was pretrained against OpenStreetMap graph context; this implementation encodes coordinates locally without live map queries. The embedding supplies learned context, not a verified transcript of the photographed sign.
+
+```mermaid
+flowchart LR
+    P["Nighttime street-sign photograph"] --> B["Frozen LUCID restoration"]
+    P --> C["Trainable ControlNet encoder and middle block"]
+    G["Capture GPS coordinates"] --> E["Frozen OSMGraphCLIP coordinate encoder"]
+    E --> A["Trainable geographic projection"]
+    A --> C
+    C -->|"Zero-initialized 1x1 residuals"| B
+    B --> R["Restored photograph"]
+    R --> L["Training loss"]
+    T["Paired target image"] --> L
+```
+
+The non-geographic experiment omits the GPS, location encoder, and geographic projection. Targets supervise the loss; they are not inputs to either restoration branch.
+
+## Experiments
+
+The comparison follows the proposal and [research notes](docs/Ideation.pdf). **Implemented** means the execution path exists, not that a completed benchmark has established an improvement.
+
+| Variant | What it tests | Status |
+|---|---|---|
+| Base LUCID | Pretrained restoration without adaptation | Implemented |
+| Fine-tuned LUCID with ControlNet | Adaptation to paired street-sign images | Implemented; standard notebook |
+| Fine-tuned + geographic embedding (LANTERN) | Learned geographic guidance | Implemented; geographic notebook |
+| Base LUCID + map query | Explicit nearby-road information | Planned |
+| Fine-tuned + map query | Explicit geographic guidance after adaptation | Planned |
+| Fine-tuned + map query + embedding | Combined explicit and learned guidance | Planned |
+
+Keep the data splits, resolution, restoration settings, and training budget consistent across fine-tuned variants. Split by **physical sign or location before augmentation**, keeping repeated views and synthetic variants together. Report exposure ablations and efficiency measurements separately from the geographic comparison.
+
+## Run in Google Colab
+
+| Experiment | Notebook |
+|---|---|
+| ControlNet fine-tuning without geographic guidance | [LUCID_ControlNet_Colab.ipynb](notebooks/LUCID_ControlNet_Colab.ipynb) |
+| LANTERN with learned geographic guidance | [LUCID_ControlNet_Geographic_Colab.ipynb](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb) |
+
+1. Upload the notebook to Colab and select a GPU runtime. An A100 with High-RAM is preferable when available.
+2. Set the data path and input/target folder names in the first cell. Defaults are `input/` and `output/`; data may be a Drive folder, a ZIP on Drive, or an uploaded ZIP.
+3. For the geographic notebook, provide input-image GPS metadata or a `locations.csv` alongside the paired folders.
+4. Choose **Run all** and authorize the Google Drive mount when prompted.
+
+The notebooks clone pinned project and upstream sources, install dependencies in an isolated Python 3.11 environment, download weights, prepare paired data, train at **512×512** by default, and reload the final checkpoint for comparisons. Required helpers are included; the geographic notebook also embeds its runtime source snapshot and prepares location vectors automatically.
+
+Both notebooks have local command and helper validation. A hosted Colab training session has not been executed here. Check the selected runtime's GPU availability and memory capacity before a full run.
+
+### Saved artifacts
+
+Checkpoints, logs, plots, and comparison images are saved directly into timestamped Drive folders:
+
+| Notebook | Default run directory |
+|---|---|
+| Standard | `/content/drive/MyDrive/lucid-controlnet-runs/signs-<timestamp>/` |
+| Geographic | `/content/drive/MyDrive/lucid-geographic-runs/signs-geographic-<timestamp>/` |
+
+Both final cells package the current run into `/content/artifacts.zip` and execute:
+
+```python
+!cp /content/artifacts.zip "/content/drive/MyDrive/"
+```
+
+This saves **My Drive/artifacts.zip**. Later exports replace that ZIP while preserving the timestamped run folders. The export supports ZIP64 and checks disk space and copy success.
+
+## Data and supervision
+
+The proposal planned approximately 50–70 paired photographs. The current local collection contains **65 real nighttime photographs**: 56 from Minneapolis and 9 from Phoenix. The existing Phoenix directory is spelled `data/Pheonix/`. These photographs already contain flare and do **not** supply paired clean ground truth. Local data, weights, and run artifacts are excluded from Git.
+
+Fine-tuning requires separate, aligned input and target images. One supervision strategy is **manually corrected pseudo-ground truth**: restore the scene with base LUCID, then composite or inpaint an independently verified sign template into its sign region. Check the text, digits, symbols, perspective, and lighting. This is target preparation, not an automatic sign-correction feature of the trainer.
+
+```text
+data/
+  train/
+    input/scene_001.jpg
+    gt/scene_001.png
+    mask/scene_001.png       # optional sign-region mask
+    control/scene_001.jpg    # optional; otherwise input is the control
+    locations.csv           # geographic variant if EXIF GPS is unavailable
+  val/
+    input/scene_101.jpg
+    gt/scene_101.png
+    locations.csv           # geographic validation if needed
+```
+
+Pairs match by relative path without extension. The local loader requires matching keys and oriented dimensions and rejects missing pairs, duplicate stems, and controls that alias targets. HEIC/HEIF and EXIF orientation are supported. Training uses a shared resize and random crop across paired modalities, without flipping text or arrows. Colab offers explicit pair-normalization settings and records changes in a manifest.
+
+For geographic conditioning, each CSV has one row per input image:
 
 ```csv
 key,latitude,longitude
@@ -32,29 +141,33 @@ scene_001,44.9778,-93.2650
 night/scene_002,33.4484,-112.0740
 ```
 
-These are illustrative coordinates; use the actual capture locations. The key is the input's relative path without its extension. No image-to-location guessing or missing-coordinate fallback is used. Locations are encoded locally in the Colab runtime; there are no live OSM queries.
+These coordinates are illustrative; use actual capture locations. Keys are input-relative paths without extensions. The default `LOCATION_SOURCE = "auto"` uses an existing CSV or extracts GPS from original input photos. Missing coordinates stop the geographic run rather than being guessed. Validation needs its own matching coordinates and embeddings.
 
-The released [OSMGraphCLIP MS-L40 checkpoint](https://huggingface.co/d-michail/OSMGraphCLIP-MS-L40) produces a 256-dimensional learned location vector, normalized before conditioning. Its frozen coordinate encoder was pretrained against OSM graph context. A new trainable projection feeds that vector into the copied ControlNet encoder/middle block's conditioning features. Only ControlNet, including this projection, trains; the original LUCID and the location encoder stay frozen. New zero residual heads preserve the initial frozen-model prediction. This supplies learned regional context, not an exact road-sign lookup or a verified sign transcript.
+### Separate synthetic-flare workflow
 
-The notebook stores the encoder revision, coordinates, and vector hashes under `geographic/`, with EXIF-derived CSVs under `location-csv/`. Geographic checkpoints need matching location embeddings at inference and are distinct from checkpoints produced by the original notebook. Warm starts require the same geographic architecture. To compare the two experiments, keep data splits, resolution, training budget, and losses consistent, and hold out physical signs/locations.
-
-For local embedding preparation, clone OSMGraphCLIP and use its pinned revision:
+[scripts/augment_flares.py](scripts/augment_flares.py) adds official Flare7K++ patterns, matches their color to a selected light, and provides controls for placement, intensity, regeneration, and manual approval. This tool is separate from both fine-tuning notebooks.
 
 ```powershell
-git clone https://github.com/d-michail/osmgraphclip.git code/OSMGraphCLIP
-git -C code/OSMGraphCLIP checkout 7c28143c7b9dfca8e490e5538d767823252aee89
-.venv/Scripts/python.exe scripts/prepare_geo_embeddings.py --input_dir data/train/input --locations_csv data/train/locations.csv --output_dir runs/geographic/train --repo_dir code/OSMGraphCLIP
+.venv/Scripts/python.exe scripts/download_flare7k.py
+.venv/Scripts/python.exe scripts/augment_flares.py --generate_candidates --flare_root data/Flare7Kpp --output_dir data/flare-candidates-new --strength 1.5 --seed 42
+.venv/Scripts/python.exe scripts/augment_flares.py --review_candidates data/flare-candidates-new
 ```
 
-Add `--geo_embeddings_dir runs/geographic/train --geo_embedding_dim 256` to the normal training command. With validation, also generate its embeddings and pass `--val_geo_embeddings_dir`. The same two geographic arguments are required for `infer_controlnet.py` with a saved geographic checkpoint. Preparation verifies coordinate ranges, exact image keys, pinned model weights, and cache hashes. It uses the existing LUCID dependencies and does not install the full OSMGraphCLIP training stack.
+The example creates a new batch in `data/flare-candidates-new/`. Choose a fresh directory for a different batch. Resuming existing candidates requires their original settings and light overrides; the completed local batch used `data/flare-light-overrides.json`. To review that completed batch, use `--review_candidates data/flare-candidates` instead.
 
-Regenerate the geographic notebook after runtime changes with `python scripts/build_geo_colab_notebook.py`. The original notebook remains independent. Hosted Colab execution has not been performed here.
+| Candidate folder | Contents |
+|---|---|
+| `data/flare-candidates/input/` | Original photo with added synthetic flare |
+| `data/flare-candidates/reference/` | Original photo |
+| `data/flare-candidates/flare/` | Added flare layer |
+| `data/flare-candidates/previews/` | Original, augmented image, and flare layer side by side |
+| `data/flare-candidates/contact-sheets/` | Grouped comparisons |
 
-Local verification: **223 automated tests passed**, including both notebook exports and the separate flare augmentation tool. The actual pretrained geographic pipeline also passed a **512×512 CPU execution check**: official OSMGraphCLIP embedding generation, two AdamW updates with MSE + LPIPS, validation, checkpoint saving, and reloaded inference. The geographic projection received nonzero gradients and learned beyond weight decay. This check used synthetic images and illustrative coordinates; it establishes execution, not restoration quality. Its report is `runs/geo-smoke-512/verification.json`. Training took 8m35s with a peak working set of 21.33 GB (19.86 GiB); these CPU measurements do not establish Colab GPU requirements.
+The local batch contains 65 full-resolution candidates and 11 contact sheets, all pending manual approval. Explicit approvals are saved under `data/flare-reviewed/`. The references retain existing real flare, so these pairs supervise removal of the **added** flare; they are not clean targets for removing all flare or correcting sign content. See [the flare workflow guide](docs/flare_augmentation.md).
 
-### Local setup
+## Local setup and use
 
-Run from this repository's root. Windows PowerShell:
+LUCID is pinned as the `code/LUCID` submodule. From the project root on Windows:
 
 ```powershell
 git submodule update --init --recursive
@@ -64,95 +177,101 @@ py -3.11 -m venv .venv
 .venv/Scripts/python.exe scripts/download_checkpoints.py
 ```
 
-On Linux, use `python3.11` and `.venv/bin/python`. Select the PyTorch wheel appropriate to the machine; the installed Windows environment uses CUDA 12.4 wheels. The dependency versions are pinned to the APIs used by the upstream LUCID attention implementation. Install this project's requirements rather than upgrading diffusers independently.
+On Linux, use `python3.11` and `.venv/bin/python`, with an appropriate PyTorch wheel. Keep dependencies pinned to the APIs used by LUCID. Downloads and revision manifests go under `code/LUCID/checkpoints/`; `--ranged_download` enables resumable ranged transfers. LPIPS downloads its VGG feature weights on first use.
 
-The downloader fetches the [official LUCID and flare checkpoints](https://huggingface.co/OpticAI/LUCID) and [SD-Turbo](https://huggingface.co/stabilityai/sd-turbo), recording exact repository revisions in `code/LUCID/checkpoints/download_manifest.json`. Rerunning it resumes or reuses downloads. Add `--ranged_download` if large transfers stall; this uses resumable chunks and verifies large files against their Hub SHA256. Downloaded weights are locally excluded from the submodule's Git status. The default layout is:
-
-```text
-code/LUCID/checkpoints/
-  LUCID_main/model_40000.pkl
-  Flare_Disentangle/latest.pth
-  sd-turbo/{scheduler,tokenizer,text_encoder,unet,vae}/
-```
-
-Use `--base_model_name_or_path`, `--lucid_checkpoint`, and `--flare_checkpoint` to override these paths. `--local_files_only` prevents model-loader downloads. LPIPS separately downloads its VGG feature weights on first use; `--lambda_lpips 0` disables that loss and download.
-
-## Paired data
-
-```text
-data/
-  train/
-    input/scene_001.jpg
-    gt/scene_001.png
-    mask/scene_001.png       # optional: white sign region, black elsewhere
-    control/scene_001.jpg    # optional; defaults to the input photo
-  val/
-    input/scene_101.jpg
-    gt/scene_101.png
-```
-
-Names match by relative path without extension, including nested subdirectories. Every supplied directory must have exactly the same keys and oriented image dimensions. Duplicate stems, missing pairs, and controls that directly alias target files are rejected. RGB, HEIC/HEIF, and EXIF orientation are supported. Inputs and targets are in separate directories.
-
-Training applies the same resize and random square crop to input, target, control, and mask. It never flips text or arrows. Validation/inference resize the entire image to the requested square resolution; inference then resizes the restored image back to its original dimensions. This preserves file dimensions, but it is not native-resolution or tiled inference.
-
-For corrected pseudo-ground truth, verify sign text, digits, and arrow direction using the original photo or independent evidence. Split by physical sign/location before augmentation. The existing unpaired photos alone cannot supply the required target directory.
-
-## Train
-
-Basic paired fine-tuning:
+### Training and inference
 
 ```powershell
 .venv/Scripts/python.exe train_controlnet.py --input_dir data/train/input --target_dir data/train/gt --val_dir data/val --output_dir runs/signs --resolution 512 --batch_size 1 --gradient_accumulation_steps 4 --learning_rate 5e-6 --mixed_precision fp16 --gradient_checkpointing --max_steps 1000
-```
 
-Omit `--val_dir` until you have held-out pairs. If you have sign masks, add:
-
-```text
---mask_dir data/train/mask --lambda_sign 5 --lambda_outside 1
-```
-
-The objective is full-image MSE (`--lambda_l2 1`) plus VGG LPIPS (`--lambda_lpips 1`), with optional region-normalized sign MSE and outside-region MSE against frozen LUCID. The outside target uses the **same preprocessing, VAE sample, and scheduler noise** as the adapted prediction. Masks are training supervision, not inference conditions. No OCR loss is included.
-
-Only ControlNet parameters enter AdamW. The frozen VAE and flare network run in FP32 even under mixed precision: the released flare checkpoint's BatchNorm statistics exceed FP16's numeric range. Accumulation continues across epoch boundaries; `--max_steps` counts successful optimizer updates. `--controlnet_checkpoint runs/signs/controlnet-001000.pt` warm-starts branch weights with a **new optimizer**, rather than resuming optimizer state. Checkpoints contain only the branch weights plus configuration/metadata; the frozen base checkpoints remain required.
-
-Outputs:
-
-- `config.json`: arguments used for this run.
-- `train.jsonl`: loss components per optimizer update.
-- `controlnet-000250.pt`, etc.: branch weights, saved every `--checkpointing_steps` and at the final step.
-- `validation/step-000250/`: input | frozen LUCID | adapted LUCID | target panels and MSE metrics.
-
-Use a new `--output_dir` for each experiment. The full copied encoder is large: mixed precision reduces frozen-weight storage, but the trainable branch and AdamW states remain float32. The local 8 GB GPU is suitable for small smoke checks; **512-pixel training is not guaranteed to fit**. Gradient checkpointing and batch size 1 help, but reducing resolution does not reduce optimizer-state memory. Use a larger GPU if needed. To force CPU execution even when a GPU is available, use `--cpu --mixed_precision no`; `--cpu_threads 4` optionally limits PyTorch's CPU threads. The script prints its selected device at startup.
-
-For multiple GPUs on Linux, launch with Accelerate, for example `accelerate launch --num_processes 2 train_controlnet.py ...`. Do not use PyTorch `DataParallel`: splitting the flattened state batch can separate a scene's paired states.
-
-## Inference
-
-```powershell
 .venv/Scripts/python.exe infer_controlnet.py --input_dir data/test/input --controlnet_checkpoint runs/signs/controlnet-001000.pt --output_dir runs/signs-test --mixed_precision fp16 --save_baseline
 ```
 
-Restored images appear under `runs/signs-test/restored/` with original dimensions and nested names. `baseline/` contains matching frozen-LUCID predictions when `--save_baseline` is used. Omit `--controlnet_checkpoint` to run base LUCID. `--conditioning_scale 0` also disables the branch. Use the training prompt, timestep, color-fix setting, resolution, and base checkpoints at inference; saved metadata records them. If a separate control modality was used for training, supply the same modality through `--control_dir` at inference.
+Omit `--val_dir` until held-out pairs are available. Optional sign-region supervision uses `--mask_dir data/train/mask --lambda_sign 5 --lambda_outside 1`.
 
-## Verification
+The objective is full-image **MSE + VGG LPIPS**, with optional region-normalized sign MSE and outside-region MSE against frozen LUCID using matched random draws. No OCR training loss is implemented. Only ControlNet parameters, including the geographic projection when enabled, enter AdamW. The frozen VAE and flare network execute in FP32 for numerical stability.
+
+`--max_steps` counts optimizer updates, with gradient accumulation continuing across epochs. Checkpoints contain branch weights and configuration metadata; loading one for training starts a new optimizer rather than resuming optimizer state. The frozen base checkpoints remain required.
+
+Training writes `config.json`, `train.jsonl`, `controlnet-<step>.pt`, and validation panels. Inference writes `restored/` and optional `baseline/` outputs. Omit the ControlNet checkpoint for base LUCID. Match the training prompt, timestep, resolution, color-fix setting, and base checkpoints at inference. Use a fresh output directory for each experiment.
+
+Inference processes a square image at the configured resolution and resizes the result to the original dimensions. It does not perform native-resolution or tiled restoration.
+
+### Geographic conditioning locally
+
+```powershell
+git clone https://github.com/d-michail/osmgraphclip.git code/OSMGraphCLIP
+git -C code/OSMGraphCLIP checkout 7c28143c7b9dfca8e490e5538d767823252aee89
+.venv/Scripts/python.exe scripts/prepare_geo_embeddings.py --input_dir data/train/input --locations_csv data/train/locations.csv --output_dir runs/geographic/train --repo_dir code/OSMGraphCLIP
+```
+
+Add `--geo_embeddings_dir runs/geographic/train --geo_embedding_dim 256` to training. With validation, prepare its embeddings and pass `--val_geo_embeddings_dir`. Geographic inference requires embeddings for its input images and the same `--geo_embedding_dim 256`. Geographic and non-geographic checkpoints require matching model architectures.
+
+The helper validates image keys, coordinates, vector dimensions, pinned encoder weights, and cache hashes. Geographic runs retain location and embedding provenance.
+
+### Hardware
+
+The copied encoder and AdamW state require substantial memory. Start with batch size 1 and gradient checkpointing; full 512×512 training is not established to fit the local 8 GB GPU. The proposal targets Colab Pro with a larger GPU for fine-tuning. For CPU training, use `--cpu --mixed_precision no`; `--cpu_threads 4` limits CPU threads. For CPU inference, use `--device cpu --mixed_precision no`.
+
+For multiple GPUs, use Accelerate rather than `DataParallel`, which can separate a scene's paired mixing states.
+
+## Evaluation plan
+
+The central comparison is geographic versus non-geographic fine-tuning on held-out signs and locations.
+
+| Measure | What it assesses |
+|---|---|
+| PSNR and SSIM | Agreement with an aligned clean reference |
+| LPIPS | Perceptual distance to a reference |
+| PSNRflare | PSNR restricted to a supplied flare-region mask |
+| Exact sign-text match and character error rate | Correctness of letters and digits |
+| Symbol and arrow accuracy | Preservation of the sign's meaning |
+| Readable signs made incorrect | Harm introduced by restoration |
+| Inference time and peak GPU memory | Practical execution cost |
+
+Reference-based metrics require suitable references; PSNRflare also requires a flare-region mask. A sign mask is not automatically a flare mask. Metrics against corrected targets measure agreement with constructed supervision and should be reported as such. Include both successful and failed examples and inspect sign correctness directly.
+
+This is the **planned evaluation protocol**. The wrapper currently logs MSE and LPIPS loss components and reports validation MSE with comparison images; it does not automatically produce the full metric table above.
+
+## Validation and current limitations
+
+The latest recorded local verification on **2026-12-06** passed **223 automated tests**, covering model behavior, paired data, geographic conditioning, notebooks, artifact export, and flare augmentation:
 
 ```powershell
 .venv/Scripts/python.exe -m pytest tests -q
-.venv/Scripts/python.exe scripts/smoke_controlnet.py --device cuda --mixed_precision fp16 --resolution 64 --backward
 ```
 
-The tests use small models and synthetic data without downloading weights. They check initial equality with the frozen path, residual count and shapes, independent adapter copies, scene isolation, gradients through frozen decoders, unchanged base parameters, checkpoint round trips, pair alignment, loss normalization, accumulation, and inference output dimensions. The separate smoke script uses the actual downloaded pretrained models and synthetic tensors solely to verify integration; it does not establish restoration quality.
+The real pretrained models also passed a small CUDA FP16 integration check. Both standard and geographic pipelines completed **512×512 CPU training, checkpoint saving, and checkpoint-reload inference**. The standard check used one supplied pair and two optimizer updates; the geographic check used synthetic images and illustrative coordinates. These checks establish execution, not restoration quality or GPU training capacity.
 
-Local verification on 2026-12-06: **69 tests passed**, and the official pretrained CUDA FP16 smoke passed at 64×64 with a backward pass and one SGD update. Initial adapted/base difference was exactly zero; all frozen parameters remained hash-identical. Peak CUDA allocation was 5.94 GB. The detailed report is in `runs/smoke-fp16-fixed/report.json`; this small SGD check does not establish that full-resolution AdamW training fits in 8 GB.
+The supplied-pair check still produced incorrect sign details. No completed held-out comparison currently establishes that geographic guidance improves restoration. Local reports are under `runs/cpu-paired-smoke-512/` and `runs/geo-smoke-512/`; these ignored artifacts are not distributed with the repository.
 
-The actual pair supplied in `data/smoke-test` passed CPU training and checkpoint-reload tests at both 128×128 and **512×512**. The 512 run used four CPU threads, FP32, batch size 1, gradient checkpointing, and two AdamW updates with MSE + VGG LPIPS. Total training loss was 0.346391 then 0.337909. Training, validation, saving, and reloaded CPU inference completed successfully; the saved branch has finite weights, learned encoder updates beyond weight decay, and nonzero learned output convolutions. The differing input/target filenames and dimensions were normalized in working copies under `runs/cpu-paired-smoke/pairs/`; original files were unchanged.
+The 65-image flare batch passed source/output hash, dimension, color, ICC-profile, and available-GPS checks. Manual realism approval remains separate from these technical checks.
 
-The 512 training process took 6 minutes 45 seconds, including loading and validation, with a reported peak process-tree working set of 21.44 GB (19.96 GiB) on this Windows machine. Reloaded inference took 1 minute 57 seconds. Evidence and commands are in `runs/cpu-paired-smoke-512/verification.json`, `training-command.json`, and `inference-command.json`. Saved-image MSE against the prepared target was 0.013478 for frozen LUCID and 0.012877 after training (4.46% lower), versus 0.006016 for the input itself. The signs remain incorrect. Two updates on one pair demonstrate execution and an early change, not successful sign restoration or held-out accuracy. This CPU result does not establish GPU memory requirements. The earlier 128 run is recorded in `runs/cpu-paired-smoke/verification.json`.
+## Repository guide
 
-Evaluate sign quality on held-out real images using exact text match, character error rate, digit/symbol/arrow accuracy, and readable signs made incorrect. Image MSE/LPIPS against composite targets cannot establish that sign content is correct.
+| Path | Purpose |
+|---|---|
+| `train_controlnet.py` | Paired ControlNet fine-tuning |
+| `infer_controlnet.py` | Adapted and base-LUCID inference |
+| `lucid_controlnet/` | Frozen-base integration, ControlNet, geographic conditioning, data, and losses |
+| `notebooks/` | Standard and geographic Colab workflows |
+| `scripts/prepare_geo_embeddings.py` | Coordinate encoding and validation |
+| `scripts/augment_flares.py` | Flare synthesis and manual approval |
+| `scripts/download_checkpoints.py` | Pretrained model downloads |
+| `scripts/download_flare7k.py` | Official compound-pattern downloads |
+| `scripts/build_colab_notebook.py` | Standard notebook generator |
+| `scripts/build_geo_colab_notebook.py` | Geographic notebook generator |
+| `tests/` | Automated checks |
+| `docs/` | Proposal, research notes, and flare workflow guide |
+| `code/LUCID/` | Pinned upstream submodule |
 
-## Separate tool: manually reviewed flare augmentation
+## References and acknowledgments
 
-[scripts/augment_flares.py](scripts/augment_flares.py) adds Flare7K++ patterns to the collected Minneapolis/Pheonix photos. Use `--generate_candidates` to create a full batch under `data/flare-candidates/`, then `--review_candidates data/flare-candidates` to review those exact saved images in the local approval app. Select a light, match its color, regenerate or change intensity, then explicitly approve each result. Clipped light cores are sampled using surrounding colored glow. This is separate from both fine-tuning notebooks. See [the setup and approval instructions](docs/flare_augmentation.md). [scripts/download_flare7k.py](scripts/download_flare7k.py) downloads the official archive and extracts its 5,962 compound patterns; those assets are now present locally. The saved original-photo reference still contains its existing real flare; it is not clean ground truth.
+LANTERN builds on the following work and released implementations:
 
-The full collected-photo batch is now generated: **65 pending candidates** (56 Minneapolis, 9 Pheonix) at the original oriented dimensions. Open `data/flare-candidates/contact-sheets/` for comparisons and `data/flare-candidates/input/` for full-size augmented images. The earlier pass is preserved in `data/flare-candidates-initial/`; use the corrected current batch for review. No candidate has been approved on the user's behalf.
+- **LUCID: Learning Unified Control for Image Deflaring and Exposure Mastery in Nighttime Photography** — [repository](https://github.com/frakenation/LUCID), [checkpoints](https://huggingface.co/OpticAI/LUCID).
+- **OSMGraphCLIP: Learning Global Location Representations from OpenStreetMap Graphs** — [repository](https://github.com/d-michail/osmgraphclip), [MS-L40 checkpoint](https://huggingface.co/d-michail/OSMGraphCLIP-MS-L40).
+- **Adding Conditional Control to Text-to-Image Diffusion Models (ControlNet)** — [paper](https://arxiv.org/abs/2302.05543).
+- **Flare7K / Flare7K++** — [official repository and data](https://github.com/ykdai/Flare7K).
+
+The research motivation and proposed experiments are documented in the [CSCI 5561 project proposal](docs/CSCI%205561%20Project%20Proposal.pdf). Upstream repositories, models, and datasets retain their respective authorship and licenses.
