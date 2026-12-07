@@ -8,6 +8,18 @@ This experiment uses LUCID's positive restoration mode, timestep 199, and no cla
 
 ## Setup
 
+### Google Colab Pro
+
+Open [notebooks/LUCID_ControlNet_Colab.ipynb](notebooks/LUCID_ControlNet_Colab.ipynb) using **Colab → File → Upload notebook**. Choose a GPU runtime (prefer A100 and High-RAM when available), set the data path in the first cell, and run all cells. Data can come from a Drive folder, a ZIP on Drive, or an uploaded ZIP. Default data folders are `input/` and `output/`; optional `val/` contains held-out pairs. Change the folder fields for layouts such as `train/input` and `train/gt`.
+
+The notebook clones this project's published revision and its LUCID submodule, creates an isolated Python 3.11 environment, installs the pinned dependencies, downloads all model weights, validates/prepares the data, trains, saves checkpoints directly to Drive, and reloads the final checkpoint to display labeled comparisons. It contains its data-preparation helper, so uploading the notebook alone is sufficient; no local Python files or unpushed helpers are needed. Original images are unchanged. Single-pair name matching and same-aspect resizing are explicit settings; the data manifest records every change. The default training resolution is 512. The displayed epoch estimate accounts for dataset size, batch size, and gradient accumulation.
+
+The notebook is validated locally with executable helper and command tests; a hosted Colab GPU session has not been run here. [Colab hardware availability varies](https://research.google.com/colaboratory/faq.html), including for Pro. Training checkpoints contain branch weights only; continuing from one starts a new optimizer.
+
+To regenerate the notebook after changing its source/helper: `python scripts/build_colab_notebook.py`.
+
+### Local setup
+
 Run from this repository's root. Windows PowerShell:
 
 ```powershell
@@ -99,6 +111,8 @@ The tests use small models and synthetic data without downloading weights. They 
 
 Local verification on 2026-12-06: **69 tests passed**, and the official pretrained CUDA FP16 smoke passed at 64×64 with a backward pass and one SGD update. Initial adapted/base difference was exactly zero; all frozen parameters remained hash-identical. Peak CUDA allocation was 5.94 GB. The detailed report is in `runs/smoke-fp16-fixed/report.json`; this small SGD check does not establish that full-resolution AdamW training fits in 8 GB.
 
-The actual pair supplied in `data/smoke-test` also passed a **CPU training and checkpoint-reload test**: two AdamW steps at 128×128 with MSE + VGG LPIPS, validation, branch checkpoint saving, and CPU inference. Total training loss was 0.438477 then 0.411902. The differing input/target filenames and dimensions were normalized in working copies under `runs/cpu-paired-smoke/pairs/`; original files were unchanged. The saved branch has finite weights, changed encoder weights, and nonzero learned output convolutions. Results and the exact training command are in `runs/cpu-paired-smoke/verification.json` and `training-command.txt`. This is a one-pair execution check, not a restoration-quality evaluation or a 512-resolution training test.
+The actual pair supplied in `data/smoke-test` passed CPU training and checkpoint-reload tests at both 128×128 and **512×512**. The 512 run used four CPU threads, FP32, batch size 1, gradient checkpointing, and two AdamW updates with MSE + VGG LPIPS. Total training loss was 0.346391 then 0.337909. Training, validation, saving, and reloaded CPU inference completed successfully; the saved branch has finite weights, learned encoder updates beyond weight decay, and nonzero learned output convolutions. The differing input/target filenames and dimensions were normalized in working copies under `runs/cpu-paired-smoke/pairs/`; original files were unchanged.
+
+The 512 training process took 6 minutes 45 seconds, including loading and validation, with a reported peak process-tree working set of 21.44 GB (19.96 GiB) on this Windows machine. Reloaded inference took 1 minute 57 seconds. Evidence and commands are in `runs/cpu-paired-smoke-512/verification.json`, `training-command.json`, and `inference-command.json`. Saved-image MSE against the prepared target was 0.013478 for frozen LUCID and 0.012877 after training (4.46% lower), versus 0.006016 for the input itself. The signs remain incorrect. Two updates on one pair demonstrate execution and an early change, not successful sign restoration or held-out accuracy. This CPU result does not establish GPU memory requirements. The earlier 128 run is recorded in `runs/cpu-paired-smoke/verification.json`.
 
 Evaluate sign quality on held-out real images using exact text match, character error rate, digit/symbol/arrow accuracy, and readable signs made incorrect. Image MSE/LPIPS against composite targets cannot establish that sign content is correct.
