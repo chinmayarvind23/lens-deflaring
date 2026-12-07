@@ -6,3 +6,5 @@ __pycache__/
 checkpoints/
 runs/
 HANDOFF.md
+.lucid-work/
+artifacts/
