@@ -30,6 +30,12 @@ def source(identifier):
     return "".join(value) if isinstance(value, list) else value
 
 
+def python_source(identifier):
+    # The one requested Colab shell line is transformed exactly as IPython does.
+    return source(identifier).replace('!cp /content/artifacts.zip "/content/drive/MyDrive/"',
+        'get_ipython().system(\'cp /content/artifacts.zip "/content/drive/MyDrive/"\')')
+
+
 def literal(identifier, variable):
     for statement in ast.parse(source(identifier)).body:
         if isinstance(statement, ast.Assign) and any(isinstance(t, ast.Name) and t.id == variable
@@ -52,7 +58,7 @@ def test_every_notebook_code_cell_and_embedded_script_compiles():
     assert len({cell["id"] for cell in notebook["cells"]}) == len(notebook["cells"])
     for identifier, cell in cells().items():
         if cell["cell_type"] == "code":
-            compile(source(identifier), identifier, "exec")
+            compile(python_source(identifier), identifier, "exec")
             assert cell["outputs"] == [] and cell["execution_count"] is None
     for identifier, variable in (("hardware", "HARDWARE_CODE"), ("prepare", "PREPARE_DATA_CODE"),
                                  ("prepare", "PREFLIGHT_CODE")):
@@ -61,6 +67,98 @@ def test_every_notebook_code_cell_and_embedded_script_compiles():
 
 def test_notebook_embeds_current_standalone_preparation_helper():
     assert literal("prepare", "PREPARE_DATA_CODE") == (ROOT / "scripts/colab_prepare_data.py").read_text(encoding="utf-8")
+
+
+def artifact_packer():
+    body = ast.parse(python_source("export-artifacts")).body
+    function = next(node for node in body if isinstance(node, ast.FunctionDef) and node.name == "pack_artifacts")
+    namespace = {"Path": Path, "shutil": shutil, "zipfile": zipfile}
+    exec(compile(ast.Module(body=[function], type_ignores=[]), "artifact-packer", "exec"), namespace)
+    return namespace["pack_artifacts"]
+
+
+def test_both_notebooks_end_with_requested_drive_export_cell():
+    for path in (NOTEBOOK, ROOT / "notebooks/LUCID_ControlNet_Geographic_Colab.ipynb"):
+        last = json.loads(path.read_text(encoding="utf-8"))["cells"][-1]
+        assert last["id"] == "export-artifacts" and last["cell_type"] == "code"
+        code = "".join(last["source"]) if isinstance(last["source"], list) else last["source"]
+        assert code == source("export-artifacts")
+        assert '\n!cp /content/artifacts.zip "/content/drive/MyDrive/"\n' in code
+
+
+def test_export_archives_all_run_artifacts_with_zip64_without_changing_sources(tmp_path, monkeypatch):
+    run = tmp_path / "signs-geographic-example"
+    files = {"controlnet-000100.pt": b"weights" * 40, "train.jsonl": b'{"step":100}\n',
+             "geographic/train/scene.npy": b"vector bytes", "comparisons/scene.png": b"preview bytes"}
+    for relative, data in files.items():
+        destination = run / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(data)
+    # Exercise ZIP64 on a tiny fixture instead of allocating a multi-GB checkpoint.
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 64)
+    archive_path = tmp_path / "artifacts.zip"
+    assert artifact_packer()(run, archive_path) == archive_path
+    with zipfile.ZipFile(archive_path) as archive:
+        assert set(archive.namelist()) == {run.name + "/" + name for name in files}
+        assert archive.getinfo(run.name + "/controlnet-000100.pt").extract_version >= 45
+        for name, data in files.items():
+            assert archive.read(run.name + "/" + name) == data
+            assert (run / name).read_bytes() == data
+
+
+def test_export_refuses_empty_or_recursive_archives(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    with pytest.raises(ValueError, match="No run artifacts"):
+        artifact_packer()(run, tmp_path / "artifacts.zip")
+    (run / "checkpoint.pt").write_bytes(b"weights")
+    with pytest.raises(ValueError, match="outside the run directory"):
+        artifact_packer()(run, run / "artifacts.zip")
+
+
+def test_export_detects_insufficient_local_space_and_preserves_existing_archive(tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "checkpoint.pt").write_bytes(b"weights")
+    existing = tmp_path / "artifacts.zip"
+    existing.write_bytes(b"previous export")
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+    with pytest.raises(RuntimeError, match="Not enough local disk"):
+        artifact_packer()(run, existing)
+    assert existing.read_bytes() == b"previous export"
+    assert not existing.with_name("artifacts.zip.partial").exists()
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_final_export_cell_copies_to_drive_and_rejects_failed_cp(tmp_path, returncode):
+    run, drive = tmp_path / "run", tmp_path / "drive"
+    run.mkdir()
+    drive.mkdir()
+    (run / "checkpoint.pt").write_bytes(b"weights")
+    local_zip, drive_zip = tmp_path / "artifacts.zip", drive / "artifacts.zip"
+    # A stale same-sized file must not make a failed cp appear successful.
+    drive_zip.write_bytes(b"old export")
+    namespace = {"Path": Path, "shutil": shutil, "zipfile": zipfile, "RUN_DIR": run}
+    calls = []
+    class Shell:
+        user_ns = namespace
+        def system(self, command):
+            calls.append(command)
+            if returncode == 0:
+                shutil.copy2(local_zip, drive_zip)
+            self.user_ns["_exit_code"] = returncode
+    namespace["get_ipython"] = lambda: Shell()
+    code = python_source("export-artifacts").replace('Path("/content/artifacts.zip")',
+        f"Path({str(local_zip)!r})").replace('Path("/content/drive/MyDrive/artifacts.zip")',
+        f"Path({str(drive_zip)!r})")
+    if returncode:
+        with pytest.raises(RuntimeError, match="Copy to Google Drive failed"):
+            exec(compile(code, "export-cell", "exec"), namespace)
+        assert drive_zip.read_bytes() == b"old export"
+    else:
+        exec(compile(code, "export-cell", "exec"), namespace)
+        assert drive_zip.read_bytes() == local_zip.read_bytes()
+    assert calls == ['cp /content/artifacts.zip "/content/drive/MyDrive/"']
 
 
 def test_remote_revision_contains_every_required_model_file():

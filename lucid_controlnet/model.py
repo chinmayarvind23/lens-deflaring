@@ -46,8 +46,12 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
         enable_colorfix=True,
         local_files_only=False,
         frozen_dtype=None,
+        geo_embedding_dim=0,
     ):
         nn.Module.__init__(self)
+        if (isinstance(geo_embedding_dim, bool) or not isinstance(geo_embedding_dim, int)
+                or geo_embedding_dim < 0):
+            raise ValueError("geo_embedding_dim must be a nonnegative integer")
         for name, path in (("LUCID", lucid_checkpoint), ("flare", flare_checkpoint)):
             if path is None or not Path(path).is_file():
                 raise FileNotFoundError(f"A pretrained {name} checkpoint is required: {path}")
@@ -58,6 +62,7 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
             "flare_checkpoint": str(flare_checkpoint),
             "timestep": int(timestep),
             "enable_colorfix": bool(enable_colorfix),
+            "geo_embedding_dim": geo_embedding_dim,
         }
         kwargs = {"local_files_only": local_files_only}
         self.tokenizer = AutoTokenizer.from_pretrained(base_model_name_or_path, subfolder="tokenizer", **kwargs)
@@ -112,7 +117,7 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
         }
 
         # Copy loaded, float32 LUCID weights, including any adapter modules.
-        self.controlnet = LUCIDControlNet(self.unet)
+        self.controlnet = LUCIDControlNet(self.unet, geo_embedding_dim=geo_embedding_dim)
         self.gradient_checkpointing = bool(gradient_checkpointing)
         if gradient_checkpointing:
             self.controlnet.enable_gradient_checkpointing()
@@ -187,7 +192,7 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
         return decoded.clamp(-1, 1).reshape(-1, 2, *decoded.shape[1:])[:, 0] * 0.5 + 0.5
 
     def _forward_diffusion(self, x, caption_enc, control_image=None,
-                           conditioning_scale=1.0, return_baseline=False):
+                           conditioning_scale=1.0, return_baseline=False, geo_embedding=None):
         if x.shape[1] != 2:
             raise ValueError("LUCID mixing-state attention requires exactly two states per scene")
         with torch.no_grad(), torch.autocast(device_type=x.device.type, enabled=False):
@@ -215,13 +220,14 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
         control_dtype = next(self.controlnet.parameters()).dtype
         down, mid = self.controlnet(z.to(dtype=control_dtype), self.timesteps,
                                    encoder_hidden_states=captions.to(dtype=control_dtype),
-                                   control_image=control_image.to(dtype=control_dtype))
+                                   control_image=control_image.to(dtype=control_dtype),
+                                   geo_embedding=geo_embedding)
         down = tuple(residual.to(dtype=self.unet.dtype) * conditioning_scale for residual in down)
         mid = mid.to(dtype=self.unet.dtype) * conditioning_scale
         return self._predict_and_decode(z, captions, skips, down, mid, paired_generator), baseline
 
     def forward(self, input_image, control_image=None, prompt=DEFAULT_PROMPT,
-                conditioning_scale=1.0, return_baseline=False):
+                conditioning_scale=1.0, return_baseline=False, geo_embedding=None):
         if input_image.ndim != 4 or input_image.shape[1] != 3:
             raise ValueError("input_image must have shape B x 3 x H x W")
         if any(size % 64 or size < 64 for size in input_image.shape[-2:]):
@@ -229,6 +235,8 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
         control_image = input_image if control_image is None else control_image
         if control_image.shape != input_image.shape:
             raise ValueError("Input and control images must have matching B x 3 x H x W shapes")
+        if conditioning_scale != 0:
+            self.controlnet.validate_geo_embedding(geo_embedding, input_image.shape[0])
         with torch.no_grad():
             with torch.autocast(device_type=input_image.device.type, enabled=False):
                 context, background, flare, _ = self.flare_disentanglement_net(input_image.float())
@@ -237,7 +245,7 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
             states = torch.stack([processed * 2 - 1, input_image.float() * 2 - 1], dim=1)
             captions = self._encode_prompt(prompt, input_image.shape[0])
         enhanced, baseline = self._forward_diffusion(states, captions, control_image,
-                                                     conditioning_scale, return_baseline)
+                                                     conditioning_scale, return_baseline, geo_embedding)
         result = {"enhanced_image": enhanced, "background_context": context,
                   "background": background, "flare": flare, "processed_lq_image": processed}
         if return_baseline:
@@ -262,6 +270,10 @@ class LUCIDControlNetModel(LUCIDRestorationModel):
         for key in ("timestep", "enable_colorfix"):
             if state["model_config"].get(key) != self.model_config.get(key):
                 raise ValueError(f"ControlNet checkpoint {key} differs from the loaded base configuration")
+        saved_geo_dim = state["model_config"].get("geo_embedding_dim", 0)
+        if saved_geo_dim != self.controlnet.geo_embedding_dim:
+            raise ValueError("ControlNet checkpoint geo_embedding_dim differs from the loaded model "
+                             f"({saved_geo_dim} vs {self.controlnet.geo_embedding_dim})")
         self.controlnet.load_state_dict(state["controlnet"], strict=True)
         self._freeze_base()
         return state.get("metadata", {})

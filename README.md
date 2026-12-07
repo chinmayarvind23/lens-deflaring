@@ -16,7 +16,41 @@ The notebook clones this project's published revision and its LUCID submodule, c
 
 The notebook is validated locally with executable helper and command tests; a hosted Colab GPU session has not been run here. [Colab hardware availability varies](https://research.google.com/colaboratory/faq.html), including for Pro. Training checkpoints contain branch weights only; continuing from one starts a new optimizer.
 
+Both notebooks finish with an export cell that packages the current run into `/content/artifacts.zip` and runs `!cp /content/artifacts.zip "/content/drive/MyDrive/"`. The resulting file is **My Drive/artifacts.zip**; a later export replaces that fixed-name archive. The timestamped run folders remain saved independently: standard runs under `/content/drive/MyDrive/lucid-controlnet-runs/`, geographic runs under `/content/drive/MyDrive/lucid-geographic-runs/`. The export checks disk space, supports ZIP64 for large checkpoints, and checks the copy result.
+
 To regenerate the notebook after changing its source/helper: `python scripts/build_colab_notebook.py`.
+
+### Colab with learned geographic guidance
+
+Open [notebooks/LUCID_ControlNet_Geographic_Colab.ipynb](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb) for the **fine-tuned + geographic embedding** experiment. Select a GPU runtime, provide paired images and their capture coordinates, set the data path, then **Run all** and approve the Drive mount. This separate notebook clones pinned LUCID and [OSMGraphCLIP](https://github.com/d-michail/osmgraphclip) sources, downloads their weights, generates location vectors, trains at 512×512, saves to Drive, and reloads the geographic checkpoint for previews. It embeds the complete geographic runtime code with SHA256 hashes, so uploading this notebook alone works even before these source changes are published.
+
+The default `LOCATION_SOURCE = "auto"` uses `locations.csv` alongside `input/` and `output/` when it exists; otherwise it extracts capture GPS from the original input photos' EXIF metadata, including HEIC. A missing coordinate stops the run rather than substituting a location. You can explicitly select CSV or EXIF mode. If you supply validation pairs, the same rule applies inside `val/`. Each supplied CSV must have exactly one row per input image:
+
+```csv
+key,latitude,longitude
+scene_001,44.9778,-93.2650
+night/scene_002,33.4484,-112.0740
+```
+
+These are illustrative coordinates; use the actual capture locations. The key is the input's relative path without its extension. No image-to-location guessing or missing-coordinate fallback is used. Locations are encoded locally in the Colab runtime; there are no live OSM queries.
+
+The released [OSMGraphCLIP MS-L40 checkpoint](https://huggingface.co/d-michail/OSMGraphCLIP-MS-L40) produces a 256-dimensional learned location vector, normalized before conditioning. Its frozen coordinate encoder was pretrained against OSM graph context. A new trainable projection feeds that vector into the copied ControlNet encoder/middle block's conditioning features. Only ControlNet, including this projection, trains; the original LUCID and the location encoder stay frozen. New zero residual heads preserve the initial frozen-model prediction. This supplies learned regional context, not an exact road-sign lookup or a verified sign transcript.
+
+The notebook stores the encoder revision, coordinates, and vector hashes under `geographic/`, with EXIF-derived CSVs under `location-csv/`. Geographic checkpoints need matching location embeddings at inference and are distinct from checkpoints produced by the original notebook. Warm starts require the same geographic architecture. To compare the two experiments, keep data splits, resolution, training budget, and losses consistent, and hold out physical signs/locations.
+
+For local embedding preparation, clone OSMGraphCLIP and use its pinned revision:
+
+```powershell
+git clone https://github.com/d-michail/osmgraphclip.git code/OSMGraphCLIP
+git -C code/OSMGraphCLIP checkout 7c28143c7b9dfca8e490e5538d767823252aee89
+.venv/Scripts/python.exe scripts/prepare_geo_embeddings.py --input_dir data/train/input --locations_csv data/train/locations.csv --output_dir runs/geographic/train --repo_dir code/OSMGraphCLIP
+```
+
+Add `--geo_embeddings_dir runs/geographic/train --geo_embedding_dim 256` to the normal training command. With validation, also generate its embeddings and pass `--val_geo_embeddings_dir`. The same two geographic arguments are required for `infer_controlnet.py` with a saved geographic checkpoint. Preparation verifies coordinate ranges, exact image keys, pinned model weights, and cache hashes. It uses the existing LUCID dependencies and does not install the full OSMGraphCLIP training stack.
+
+Regenerate the geographic notebook after runtime changes with `python scripts/build_geo_colab_notebook.py`. The original notebook remains independent. Hosted Colab execution has not been performed here.
+
+Local verification: **223 automated tests passed**, including both notebook exports and the separate flare augmentation tool. The actual pretrained geographic pipeline also passed a **512×512 CPU execution check**: official OSMGraphCLIP embedding generation, two AdamW updates with MSE + LPIPS, validation, checkpoint saving, and reloaded inference. The geographic projection received nonzero gradients and learned beyond weight decay. This check used synthetic images and illustrative coordinates; it establishes execution, not restoration quality. Its report is `runs/geo-smoke-512/verification.json`. Training took 8m35s with a peak working set of 21.33 GB (19.86 GiB); these CPU measurements do not establish Colab GPU requirements.
 
 ### Local setup
 
@@ -116,3 +150,9 @@ The actual pair supplied in `data/smoke-test` passed CPU training and checkpoint
 The 512 training process took 6 minutes 45 seconds, including loading and validation, with a reported peak process-tree working set of 21.44 GB (19.96 GiB) on this Windows machine. Reloaded inference took 1 minute 57 seconds. Evidence and commands are in `runs/cpu-paired-smoke-512/verification.json`, `training-command.json`, and `inference-command.json`. Saved-image MSE against the prepared target was 0.013478 for frozen LUCID and 0.012877 after training (4.46% lower), versus 0.006016 for the input itself. The signs remain incorrect. Two updates on one pair demonstrate execution and an early change, not successful sign restoration or held-out accuracy. This CPU result does not establish GPU memory requirements. The earlier 128 run is recorded in `runs/cpu-paired-smoke/verification.json`.
 
 Evaluate sign quality on held-out real images using exact text match, character error rate, digit/symbol/arrow accuracy, and readable signs made incorrect. Image MSE/LPIPS against composite targets cannot establish that sign content is correct.
+
+## Separate tool: manually reviewed flare augmentation
+
+[scripts/augment_flares.py](scripts/augment_flares.py) adds Flare7K++ patterns to the collected Minneapolis/Pheonix photos. Use `--generate_candidates` to create a full batch under `data/flare-candidates/`, then `--review_candidates data/flare-candidates` to review those exact saved images in the local approval app. Select a light, match its color, regenerate or change intensity, then explicitly approve each result. Clipped light cores are sampled using surrounding colored glow. This is separate from both fine-tuning notebooks. See [the setup and approval instructions](docs/flare_augmentation.md). [scripts/download_flare7k.py](scripts/download_flare7k.py) downloads the official archive and extracts its 5,962 compound patterns; those assets are now present locally. The saved original-photo reference still contains its existing real flare; it is not clean ground truth.
+
+The full collected-photo batch is now generated: **65 pending candidates** (56 Minneapolis, 9 Pheonix) at the original oriented dimensions. Open `data/flare-candidates/contact-sheets/` for comparisons and `data/flare-candidates/input/` for full-size augmented images. The earlier pass is preserved in `data/flare-candidates-initial/`; use the corrected current batch for review. No candidate has been approved on the user's behalf.

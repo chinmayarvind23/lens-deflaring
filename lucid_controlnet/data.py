@@ -15,6 +15,8 @@ def image_index(directory):
         raise ValueError(f"Image directory does not exist: {directory}")
     result = {}
     for path in sorted(directory.rglob("*")):
+        if any(part.startswith(".") or part == "__MACOSX" for part in path.relative_to(directory).parts):
+            continue
         if path.is_file() and path.suffix.lower() in EXTENSIONS:
             key = path.relative_to(directory).with_suffix("").as_posix()
             if key in result:
@@ -49,7 +51,7 @@ class PairedSigns(Dataset):
     """
 
     def __init__(self, input_dir, target_dir=None, control_dir=None, mask_dir=None,
-                 resolution=512, training=False):
+                 resolution=512, training=False, geo_embeddings_dir=None, geo_embedding_dim=0):
         if resolution < 64 or resolution % 64:
             raise ValueError("resolution must be a positive multiple of 64")
         if target_dir and Path(input_dir).resolve() == Path(target_dir).resolve():
@@ -58,6 +60,12 @@ class PairedSigns(Dataset):
             raise ValueError("Control directory cannot be the ground-truth directory")
         self.inputs = image_index(input_dir)
         self.keys = list(self.inputs)
+        if bool(geo_embeddings_dir) != bool(geo_embedding_dim):
+            raise ValueError("Provide geo_embeddings_dir and positive geo_embedding_dim together")
+        self.geography = None
+        if geo_embeddings_dir:
+            from .geography import GeoEmbeddings
+            self.geography = GeoEmbeddings(geo_embeddings_dir, self.keys, geo_embedding_dim)
         self.targets = image_index(target_dir) if target_dir else None
         self.controls = image_index(control_dir) if control_dir else None
         self.masks = image_index(mask_dir) if mask_dir else None
@@ -102,4 +110,6 @@ class PairedSigns(Dataset):
         images.setdefault("control", images["input"].clone())
         images["key"] = key
         images["original_size"] = torch.tensor(size)
+        if self.geography is not None:
+            images["geo_embedding"] = self.geography[key]
         return images

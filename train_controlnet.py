@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader
 
 from lucid_controlnet.cli import add_model_arguments, model_kwargs, to_pil
 from lucid_controlnet.data import PairedSigns
+from lucid_controlnet.geography import geographic_kwargs, validate_geo_arguments
 from lucid_controlnet.losses import restoration_loss
 from lucid_controlnet.model import LUCIDControlNetModel
 
@@ -24,6 +25,7 @@ def parse_args():
     parser.add_argument("--control_dir")
     parser.add_argument("--mask_dir")
     parser.add_argument("--val_dir", help="Directory containing input/ and gt/, optionally control/ and mask/")
+    parser.add_argument("--val_geo_embeddings_dir", help="Matching location vectors for --val_dir/input")
     parser.add_argument("--output_dir", default="runs/lucid_controlnet")
     parser.add_argument("--controlnet_checkpoint", help="Warm start branch weights; starts a new optimizer")
     parser.add_argument("--learning_rate", type=float, default=5e-6)
@@ -44,6 +46,7 @@ def parse_args():
     parser.add_argument("--lambda_sign", type=float, default=0.0)
     parser.add_argument("--lambda_outside", type=float, default=0.0)
     args = parser.parse_args()
+    validate_geo_arguments(args, parser)
     for name in ("batch_size", "gradient_accumulation_steps", "max_steps", "checkpointing_steps",
                  "validation_steps", "max_validation_images"):
         if getattr(args, name) < 1:
@@ -77,7 +80,8 @@ def validate(model, dataset, accelerator, args, step):
             source = item["input"].unsqueeze(0).to(accelerator.device)
             control = item["control"].unsqueeze(0).to(accelerator.device)
             with accelerator.autocast():
-                result = model(source, control_image=control, prompt=args.prompt, return_baseline=True)
+                result = model(source, control_image=control, prompt=args.prompt, return_baseline=True,
+                               **geographic_kwargs(item, accelerator.device, batched=False))
             pred = result["enhanced_image"][0].float().cpu()
             mse += (pred - item["target"]).square().mean().item()
             tiles = [item["input"], result["baseline_image"][0], pred, item["target"]]
@@ -108,7 +112,8 @@ def main():
         raise ValueError("Use --mixed_precision no on CPU")
     set_seed(args.seed)
     dataset = PairedSigns(args.input_dir, args.target_dir, args.control_dir, args.mask_dir,
-                          resolution=args.resolution, training=True)
+                          resolution=args.resolution, training=True,
+                          geo_embeddings_dir=args.geo_embeddings_dir, geo_embedding_dim=args.geo_embedding_dim)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=args.num_workers,
                         pin_memory=accelerator.device.type == "cuda")
     validation = None
@@ -117,11 +122,22 @@ def main():
         validation = PairedSigns(val / "input", val / "gt",
                                  val / "control" if (val / "control").is_dir() else None,
                                  val / "mask" if (val / "mask").is_dir() else None,
-                                 resolution=args.resolution)
+                                 resolution=args.resolution, geo_embeddings_dir=args.val_geo_embeddings_dir,
+                                 geo_embedding_dim=args.geo_embedding_dim)
     output = Path(args.output_dir)
+    manifests = None
+    if dataset.geography is not None:
+        manifests = {"train": dataset.geography.manifest,
+                     "val": validation.geography.manifest if validation is not None else None}
+        train_identity = manifests["train"]["encoder"] if manifests["train"] else None
+        val_identity = manifests["val"]["encoder"] if manifests["val"] else None
+        if train_identity is not None and val_identity is not None and train_identity != val_identity:
+            raise ValueError("Training and validation use different geographic encoders")
     if accelerator.is_main_process:
         output.mkdir(parents=True, exist_ok=True)
         (output / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
+        if manifests is not None:
+            (output / "geographic_provenance.json").write_text(json.dumps(manifests, indent=2) + "\n")
     dtype = {"no": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[args.mixed_precision]
     model = LUCIDControlNetModel(**model_kwargs(args, frozen_dtype=dtype))
     if args.controlnet_checkpoint:
@@ -146,7 +162,7 @@ def main():
             with accelerator.accumulate(model):
                 with accelerator.autocast():
                     result = model(batch["input"], control_image=batch["control"], prompt=args.prompt,
-                                   return_baseline=args.lambda_outside > 0)
+                                   return_baseline=args.lambda_outside > 0, **geographic_kwargs(batch))
                     loss, metrics = restoration_loss(
                         result["enhanced_image"], batch["target"], lpips_model=perceptual,
                         mask=batch.get("mask"), baseline=result.get("baseline_image"),

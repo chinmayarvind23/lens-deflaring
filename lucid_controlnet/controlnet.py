@@ -8,6 +8,7 @@ from copy import deepcopy
 import torch
 from diffusers.models.attention import BasicTransformerBlock
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
 from .upstream import enable_mixing_state
@@ -41,6 +42,7 @@ class LUCIDControlNet(nn.Module):
 
     Args:
         unet: The fully loaded LUCID U-Net. No modules are shared with it.
+        geo_embedding_dim: Geographic vector width, or zero to disable geography.
 
     Inputs to forward are latent samples and text embeddings with batch ``2*B``
     and RGB controls with batch ``B``. The latter are repeated as
@@ -48,8 +50,12 @@ class LUCIDControlNet(nn.Module):
     ``[background_0, reference_0, background_1, reference_1, ...]`` ordering.
     """
 
-    def __init__(self, unet):
+    def __init__(self, unet, geo_embedding_dim=0):
         super().__init__()
+        if (isinstance(geo_embedding_dim, bool) or not isinstance(geo_embedding_dim, int)
+                or geo_embedding_dim < 0):
+            raise ValueError("geo_embedding_dim must be a nonnegative integer")
+        self.geo_embedding_dim = geo_embedding_dim
         for name in ("class_embedding", "add_embedding", "encoder_hid_proj"):
             if getattr(unet, name, None) is not None:
                 raise ValueError(f"LUCIDControlNet does not support U-Net {name}")
@@ -69,6 +75,17 @@ class LUCIDControlNet(nn.Module):
         self.down_blocks = deepcopy(unet.down_blocks)
         self.mid_block = deepcopy(unet.mid_block)
         self.gradient_checkpointing = False
+        self.geo_projection = None
+        if geo_embedding_dim:
+            time_channels = self.time_embedding.linear_2.out_features
+            # The geographic encoder supplies frozen, cached vectors. This MLP
+            # learns their influence on every copied down/middle ResNet through
+            # its time-conditioning input. No geographic signal enters the base
+            # U-Net directly. Output residual heads below remain zero initialized.
+            self.geo_projection = nn.Sequential(
+                nn.Linear(geo_embedding_dim, time_channels), nn.SiLU(),
+                nn.Linear(time_channels, time_channels),
+            )
 
         # Derive the skip topology from the actual loaded model. SD-Turbo has
         # 1 conv_in + 8 resnet + 3 downsample outputs, hence 12 residual heads.
@@ -85,6 +102,8 @@ class LUCIDControlNet(nn.Module):
         reference = next(self.conv_in.parameters())
         for module in (self.hint_encoder, self.controlnet_down_blocks, self.controlnet_mid_block):
             module.to(device=reference.device, dtype=reference.dtype)
+        if self.geo_projection is not None:
+            self.geo_projection.to(device=reference.device, dtype=reference.dtype)
 
         # The original is commonly frozen before copying. All parameters of the
         # independent ControlNet must train, including the copied base weights.
@@ -97,7 +116,24 @@ class LUCIDControlNet(nn.Module):
     def disable_gradient_checkpointing(self):
         self.gradient_checkpointing = False
 
-    def forward(self, sample, timestep, encoder_hidden_states, control_image):
+    def validate_geo_embedding(self, geo_embedding, batch_size):
+        """Reject absent/mispaired geography instead of silently training without it."""
+        if not self.geo_embedding_dim:
+            if geo_embedding is not None:
+                raise ValueError("geo_embedding was supplied to a model with geography disabled")
+            return
+        if geo_embedding is None:
+            raise ValueError("geo_embedding is required for geographic ControlNet")
+        if (not isinstance(geo_embedding, torch.Tensor) or not geo_embedding.is_floating_point()
+                or geo_embedding.ndim != 2
+                or tuple(geo_embedding.shape) != (batch_size, self.geo_embedding_dim)):
+            raise ValueError(f"geo_embedding must be a floating tensor with shape [B, {self.geo_embedding_dim}]")
+        if not torch.isfinite(geo_embedding.float()).all():
+            raise ValueError("geo_embedding must contain only finite float32 values")
+        if not (geo_embedding.float().abs().amax(dim=-1) > 0).all():
+            raise ValueError("geo_embedding must contain a nonzero vector for every image")
+
+    def forward(self, sample, timestep, encoder_hidden_states, control_image, geo_embedding=None):
         if sample.ndim != 4 or sample.shape[0] % 2:
             raise ValueError("Latent sample batch must contain adjacent pairs (2*B)")
         if control_image.ndim != 4 or control_image.shape[1] != 3:
@@ -108,6 +144,7 @@ class LUCIDControlNet(nn.Module):
             raise ValueError("Text embedding batch must match the two-state latent batch")
         if tuple(control_image.shape[-2:]) != tuple(8 * dim for dim in sample.shape[-2:]):
             raise ValueError("Control image dimensions must be 8 times latent dimensions")
+        self.validate_geo_embedding(geo_embedding, control_image.shape[0])
 
         if self.center_input_sample:
             sample = 2 * sample - 1.0
@@ -120,6 +157,14 @@ class LUCIDControlNet(nn.Module):
         embedding = self.time_embedding(self.time_proj(timesteps).to(sample.dtype))
         if self.time_embed_act is not None:
             embedding = self.time_embed_act(embedding)
+        if self.geo_projection is not None:
+            # Normalize in float32, including under mixed precision. Scaling by
+            # the row maximum first prevents overflow for large finite vectors.
+            geographic = geo_embedding.to(device=sample.device, dtype=torch.float32)
+            geographic = geographic / geographic.abs().amax(dim=-1, keepdim=True)
+            geographic = F.normalize(geographic, dim=-1)
+            geographic = self.geo_projection(geographic.to(dtype=embedding.dtype))
+            embedding = embedding + geographic.repeat_interleave(2, dim=0)
 
         sample = self.conv_in(sample)
         hint = self.hint_encoder(control_image.to(device=sample.device, dtype=sample.dtype))

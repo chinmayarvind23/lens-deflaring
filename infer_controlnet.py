@@ -10,6 +10,7 @@ from PIL import Image
 
 from lucid_controlnet.cli import add_model_arguments, model_kwargs, to_pil
 from lucid_controlnet.data import PairedSigns
+from lucid_controlnet.geography import geographic_kwargs, validate_geo_arguments
 from lucid_controlnet.model import LUCIDControlNetModel
 
 
@@ -25,10 +26,13 @@ def main():
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--mixed_precision", choices=["no", "fp16", "bf16"], default="no")
     args = parser.parse_args()
+    validate_geo_arguments(args, parser)
+    if args.geo_embedding_dim and not args.controlnet_checkpoint:
+        parser.error("Geographic inference requires --controlnet_checkpoint")
     if not math.isfinite(args.conditioning_scale) or args.conditioning_scale < 0:
         parser.error("--conditioning_scale must be nonnegative")
     output_dir = Path(args.output_dir).resolve()
-    for source in (args.input_dir, args.control_dir):
+    for source in (args.input_dir, args.control_dir, args.geo_embeddings_dir):
         if source and (output_dir == Path(source).resolve() or Path(source).resolve() in output_dir.parents
                        or output_dir in Path(source).resolve().parents):
             parser.error("--output_dir must not overlap input/control directories")
@@ -36,7 +40,8 @@ def main():
     if device.type != "cuda" and args.mixed_precision != "no":
         parser.error("Use --mixed_precision no on CPU")
     dtype = {"no": torch.float32, "fp16": torch.float16, "bf16": torch.bfloat16}[args.mixed_precision]
-    dataset = PairedSigns(args.input_dir, control_dir=args.control_dir, resolution=args.resolution)
+    dataset = PairedSigns(args.input_dir, control_dir=args.control_dir, resolution=args.resolution,
+                          geo_embeddings_dir=args.geo_embeddings_dir, geo_embedding_dim=args.geo_embedding_dim)
     model = LUCIDControlNetModel(**model_kwargs(args, frozen_dtype=dtype))
     if args.controlnet_checkpoint:
         model.load_controlnet(args.controlnet_checkpoint)
@@ -50,7 +55,7 @@ def main():
             result = model(item["input"].unsqueeze(0).to(device),
                            control_image=item["control"].unsqueeze(0).to(device), prompt=args.prompt,
                            conditioning_scale=args.conditioning_scale if args.controlnet_checkpoint else 0.0,
-                           return_baseline=args.save_baseline)
+                           return_baseline=args.save_baseline, **geographic_kwargs(item, device, batched=False))
         size = tuple(item["original_size"].tolist())
         for name, folder in [("enhanced_image", "restored"), ("baseline_image", "baseline")]:
             if name not in result:

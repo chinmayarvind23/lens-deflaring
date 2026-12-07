@@ -565,6 +565,10 @@ markdown("finish", """
 
 Everything above is saved to your Drive run folder. The downloaded base models and local data
 copies are temporary and can be downloaded/prepared again in a new Colab session.
+The final cell also packages this run's checkpoints, logs, plots, and metadata into
+`/content/artifacts.zip` and copies it to **`/content/drive/MyDrive/artifacts.zip`**.
+That fixed archive filename is replaced each time either notebook exports a run; the separate
+timestamped Drive run folders remain available.
 
 **Continue from weights:** set `WARM_START_CHECKPOINT` to a saved `.pt` file and start a new run.
 The optimizer and step counter start fresh. The notebook does not claim exact training resume.
@@ -580,6 +584,60 @@ Dependency setup follows [uv's Python installation](https://docs.astral.sh/uv/gu
 and [environment](https://docs.astral.sh/uv/pip/environments/) guidance, with the
 [official PyTorch 2.5.1 CUDA 12.4 wheel configuration](https://pytorch.org/get-started/previous-versions/).
 """)
+
+code("export-artifacts", r'''
+# @title 12. Archive this run's artifacts and copy them to Google Drive
+def pack_artifacts(run_dir, archive_path):
+    """Stream all current-run files into a ZIP64 archive without loading weights into RAM."""
+    run_dir, archive_path = Path(run_dir).resolve(), Path(archive_path).resolve()
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"Run artifacts directory does not exist: {run_dir}")
+    if archive_path == run_dir or run_dir in archive_path.parents:
+        raise ValueError("Create the archive outside the run directory to avoid archiving itself")
+    files = sorted(path for path in run_dir.rglob("*") if path.is_file())
+    if not files:
+        raise ValueError(f"No run artifacts found in {run_dir}")
+    if any(run_dir not in path.resolve().parents or path.is_symlink() for path in files):
+        raise ValueError("Run artifacts must be ordinary files inside the run directory")
+    sizes = {path: path.stat().st_size for path in files}
+    needed = sum(sizes.values()) + max(16 * 1024**2, len(files) * 512)
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(archive_path.parent).free < needed:
+        raise RuntimeError(f"Not enough local disk to package this run: need about {needed / 1e9:.2f} GB. "
+                           f"The original artifacts are already saved in {run_dir}.")
+    temporary = archive_path.with_name(archive_path.name + ".partial")
+    try:
+        # STORE avoids recompressing large model weights; ZIP64 supports archives above 4 GB.
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+            for index, path in enumerate(files, 1):
+                archive.write(path, arcname=(Path(run_dir.name) / path.relative_to(run_dir)).as_posix())
+                if path.stat().st_size != sizes[path]:
+                    raise RuntimeError(f"Artifact changed while packaging: {path}")
+                if index == 1 or index % 25 == 0 or index == len(files):
+                    print(f"Archived {index}/{len(files)} files", flush=True)
+        temporary.replace(archive_path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return archive_path
+
+
+ARTIFACTS_ZIP = pack_artifacts(RUN_DIR, Path("/content/artifacts.zip"))
+DRIVE_ARTIFACTS_ZIP = Path("/content/drive/MyDrive/artifacts.zip")
+if not DRIVE_ARTIFACTS_ZIP.parent.is_dir():
+    raise FileNotFoundError("Google Drive is not mounted; rerun the Drive setup cell")
+print("Copying to", DRIVE_ARTIFACTS_ZIP, "(replaces any previous artifacts.zip)")
+# Both IPython and Colab set _exit_code for ! commands; never report a failed copy as saved.
+get_ipython().user_ns["_exit_code"] = None
+!cp /content/artifacts.zip "/content/drive/MyDrive/"
+if get_ipython().user_ns.get("_exit_code") != 0:
+    raise RuntimeError("Copy to Google Drive failed. Your per-run artifacts remain in " + str(RUN_DIR))
+if (not DRIVE_ARTIFACTS_ZIP.is_file()
+        or DRIVE_ARTIFACTS_ZIP.stat().st_size != ARTIFACTS_ZIP.stat().st_size):
+    raise RuntimeError("The Drive archive is missing or incomplete; rerun this export cell")
+print(f"Saved {DRIVE_ARTIFACTS_ZIP} ({DRIVE_ARTIFACTS_ZIP.stat().st_size / 1e9:.2f} GB)")
+print("The timestamped run folder is also preserved:", RUN_DIR)
+''')
 
 notebook = {"cells": cells, "metadata": {
     "accelerator": "GPU", "colab": {"name": "LUCID_ControlNet_Colab.ipynb", "provenance": []},
