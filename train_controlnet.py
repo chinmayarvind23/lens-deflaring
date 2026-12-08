@@ -72,7 +72,7 @@ def validate(model, dataset, accelerator, args, step):
     folder.mkdir(parents=True, exist_ok=True)
     mse = 0.0
     count = min(len(dataset), args.max_validation_images)
-    devices = [accelerator.device.index] if accelerator.device.type == "cuda" else []
+    devices = [torch.cuda.current_device() if accelerator.device.index is None else accelerator.device.index] if accelerator.device.type == "cuda" else []
     with torch.random.fork_rng(devices=devices):
         torch.manual_seed(args.seed)
         for i in range(count):

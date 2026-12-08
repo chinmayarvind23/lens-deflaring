@@ -8,3 +8,4 @@ runs/
 HANDOFF.md
 .lucid-work/
 artifacts/
+notebooks/.ipynb_checkpoints/
