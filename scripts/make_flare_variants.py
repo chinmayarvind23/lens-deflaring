@@ -49,6 +49,13 @@ def bright_spots(image, count=3, spacing=40):
     return spots
 
 
+def glare_fraction(source, image, level=242):
+    """Share of pixels the flare newly blows out to near white (a large value means a burst flare)."""
+    before = np.asarray(source.convert("RGB")).max(axis=2)
+    after = np.asarray(image.convert("RGB")).max(axis=2)
+    return float(np.mean((after >= level) & (before < level)))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--raw_dir", type=Path, required=True, help="Folder with the original photos (searched recursively)")
@@ -61,6 +68,9 @@ def main(argv=None):
     parser.add_argument("--strength_min", type=float, default=1.0)
     parser.add_argument("--strength_max", type=float, default=2.0)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--max_glare", type=float, default=0.01,
+                        help="Redraw a flare that newly blows out more than this share of pixels (burst flares)")
+    parser.add_argument("--max_tries", type=int, default=30)
     args = parser.parse_args(argv)
     if args.out.exists():
         parser.error(f"{args.out} already exists; choose a new folder")
@@ -80,7 +90,8 @@ def main(argv=None):
         (args.out / name).mkdir(parents=True)
 
     manifest = {"flare_root": str(args.flare_root.resolve()), "flare_patterns": len(flares), "seed": args.seed,
-                "variants_per_photo": args.variants, "keep_base_input": args.keep_base_input, "pairs": []}
+                "variants_per_photo": args.variants, "keep_base_input": args.keep_base_input,
+                "max_glare": args.max_glare, "pairs": []}
     for key in keys:
         photo, _, _ = read_photo(raw[key])
         source = lucid_frame(photo)
@@ -92,12 +103,19 @@ def main(argv=None):
             names.append(name)
             manifest["pairs"].append({"name": name, "key": key, "source": "base input"})
         for variant in range(1, args.variants + 1):
-            light = spots[int(rng.integers(len(spots)))]
-            color, _ = sample_light_color(source, light)
-            flare = flares[int(rng.integers(len(flares)))]
-            strength = float(rng.uniform(args.strength_min, args.strength_max))
-            seed = int(rng.integers(2**31))
-            candidate = make_candidate(source, flare, light, color, strength, seed)
+            for attempt in range(1, args.max_tries + 1):
+                light = spots[int(rng.integers(len(spots)))]
+                color, _ = sample_light_color(source, light)
+                flare = flares[int(rng.integers(len(flares)))]
+                strength = float(rng.uniform(args.strength_min, args.strength_max))
+                seed = int(rng.integers(2**31))
+                candidate = make_candidate(source, flare, light, color, strength, seed)
+                glare = glare_fraction(source, candidate["image"])
+                if glare <= args.max_glare:
+                    break
+            else:
+                raise RuntimeError(f"{key}: no flare under --max_glare {args.max_glare} in {args.max_tries} tries")
+            candidate["metadata"].update(glare_fraction=glare, attempts=attempt)
             name = f"{key}__f{variant}.png"
             candidate["image"].save(args.out / "input" / name)
             names.append(name)
