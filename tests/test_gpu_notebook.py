@@ -124,3 +124,35 @@ def test_data_cell_rejects_a_non_zip_download(tmp_path):
     namespace["run_command"] = fake_run
     with pytest.raises(RuntimeError, match="Anyone with the link"):
         exec(compile(cells()["data"], "data", "exec"), namespace)
+
+
+
+class Anything(type(sys)):
+    """A stand-in module whose every attribute exists."""
+    def __getattr__(self, name):
+        return self
+
+
+@pytest.mark.parametrize("identifier, package, statement", [
+    ("losses", "matplotlib", "import matplotlib.pyplot as plt"),
+    ("preview-display", "pillow", "from PIL import Image, ImageDraw")])
+def test_plot_cells_install_missing_kernel_packages(identifier, package, statement):
+    block = builder().kernel_import(package, statement)
+    assert block in cells()[identifier]
+    calls, attempts = [], []
+    real_import = __import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.split(".")[0] in ("matplotlib", "PIL"):
+            attempts.append(name)
+            if len(attempts) == 1:
+                raise ModuleNotFoundError(name)
+            return Anything("fake")
+        return real_import(name, *args, **kwargs)
+
+    import builtins
+    namespace = {"sys": sys, "run_command": lambda args, **_: calls.append([str(a) for a in args]),
+                 "__builtins__": {**vars(builtins), "__import__": fake_import}}
+    exec(compile(block, identifier, "exec"), namespace)
+    assert calls == [[sys.executable, "-m", "pip", "install", "--quiet", package]]
+    assert len(attempts) == 2
