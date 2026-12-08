@@ -51,7 +51,7 @@ def dataset(tmp_path):
 def test_builds_variants_with_matching_targets_and_masks(dataset):
     out = dataset / "out"
     module().main(["--raw_dir", str(dataset / "raw"), "--base", str(dataset / "base"),
-                   "--flare_root", str(dataset / "flare"), "--variants", "3", "--out", str(out)])
+                   "--flare_root", str(dataset / "flare"), "--variants", "3", "--max_glare", "1", "--out", str(out)])
     names = sorted(p.name for p in (out / "input").glob("*.png"))
     assert names == [f"{k}__f{i}.png" for k in ("a", "b") for i in range(4)]
     for folder in ("output", "mask"):
@@ -86,3 +86,12 @@ def test_refuses_existing_output_and_missing_raw(dataset):
     with pytest.raises(SystemExit):
         module().main(["--raw_dir", str(dataset / "raw"), "--base", str(dataset / "base"),
                        "--flare_root", str(dataset / "flare"), "--out", str(dataset / "out2")])
+
+
+def test_glare_fraction_counts_only_newly_blown_out_pixels():
+    from PIL import Image
+    source = Image.new("RGB", (10, 10), (20, 20, 20))
+    source.paste((255, 255, 255), (0, 0, 10, 2))  # a lamp that is already white
+    flared = source.copy()
+    flared.paste((250, 250, 250), (0, 0, 10, 5))  # flare whitens 3 new rows
+    assert module().glare_fraction(source, flared) == 0.3
