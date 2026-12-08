@@ -181,6 +181,14 @@ Lowering `RESOLUTION` is an explicit option, but can erase small sign text.
 """
 
 
+def kernel_import(package, statement):
+    """Import into the notebook kernel, installing the package there first if it is missing."""
+    return (f"try:\n    {statement}\n"
+            f"except ModuleNotFoundError:\n"
+            f'    run_command([sys.executable, "-m", "pip", "install", "--quiet", "{package}"])\n'
+            f"    import importlib\n    importlib.invalidate_caches()\n    {statement}\n")
+
+
 def build():
     notebook = deepcopy(json.loads(BASE.read_text(encoding="utf-8")))
     cells = {item["id"]: item for item in notebook["cells"]}
@@ -250,6 +258,13 @@ def build():
     environment = replace_once(environment, "# Colab's Python can be newer than the versions supported by LUCID's pinned libraries.",
                                "# The machine's Python can differ from the versions supported by LUCID's pinned libraries.")
     cells["environment"]["source"] = environment
+
+    # Unlike Colab, a rented machine's notebook kernel may lack matplotlib and Pillow.
+    cells["losses"]["source"] = replace_once(cells["losses"]["source"], "import matplotlib.pyplot as plt\n",
+                                             kernel_import("matplotlib", "import matplotlib.pyplot as plt"))
+    cells["preview-display"]["source"] = replace_once(cells["preview-display"]["source"],
+                                                      "from PIL import Image, ImageDraw\n",
+                                                      kernel_import("pillow", "from PIL import Image, ImageDraw"))
 
     preview = cells["preview-inference"]["source"]
     preview = replace_once(preview, 'PREVIEW_DATA = Path("/content") / (RUN_ID + "-preview")',
