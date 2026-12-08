@@ -232,6 +232,13 @@ def build():
         '    raise ValueError("Keep OUTPUT_ROOT under /content/drive/MyDrive so checkpoints survive runtime deletion")\n',
         'OUTPUT_ROOT = Path(OUTPUT_ROOT).expanduser()\n'
         'OUTPUT_ROOT = str((OUTPUT_ROOT if OUTPUT_ROOT.is_absolute() else PROJECT_DIR / OUTPUT_ROOT).resolve())\n')
+    # Defaults for sign-focused training on flare-augmented pairs (see scripts/make_flare_variants.py):
+    # with several flare versions per photo a higher learning rate is affordable, and the outside loss
+    # (pull towards frozen LUCID on the flared input) would work against removing the added flare.
+    settings = replace_once(settings, 'LEARNING_RATE = 0.000005 # @param {type:"number"}',
+                            'LEARNING_RATE = 0.00001 # @param {type:"number"}')
+    settings = replace_once(settings, 'OUTSIDE_LOSS_WEIGHT = 1.0 # @param {type:"number"}',
+                            'OUTSIDE_LOSS_WEIGHT = 0.0 # @param {type:"number"}')
     settings = replace_once(settings, 'LOCAL_DATA = Path("/content/lucid-colab-data") / RUN_ID',
                             'LOCAL_DATA = WORK_DIR / "staged-data" / RUN_ID')
     settings = replace_once(settings, 'print("Persistent results:", RUN_DIR)',
