@@ -1,0 +1,17 @@
+# Optional post-training IQA/OCR backends. The simple numerical metrics need none
+# of these extras. Install the project's torch/torchvision runtime first.
+# Prefer a separate evaluation environment: pyiqa also installs unrelated toolbox
+# dependencies (datasets, facexlib, etc.). Constraints preserve core training pins.
+-c requirements-controlnet.txt
+torch==2.5.1
+torchvision==0.20.1
+lpips==0.1.4
+pillow-heif>=0.18,<1
+# 0.1.15 accepts transformers4.38.0; older releases pin4.37.2 and current main
+# needs transformers5.x. Do not replace this with an unpinned git/main install.
+pyiqa==0.1.15
+pytesseract==0.3.13
+# facexlib requests the GUI OpenCV distribution as well as pyiqa's headless one;
+# keep both at the same version to avoid conflicting cv2 binaries.
+opencv-python==4.10.0.84
+# Tesseract itself is a separate system executable, required only for --ocr.
