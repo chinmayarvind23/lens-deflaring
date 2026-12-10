@@ -22,11 +22,11 @@ def zero_module(module):
 
 
 class HintEncoder(nn.Sequential):
-    """Map RGB in [0, 1] to the VAE's 1/8 spatial resolution."""
+    """Map RGB (optionally + sign mask) in [0, 1] to the VAE's 1/8 spatial resolution."""
 
-    def __init__(self, output_channels):
+    def __init__(self, output_channels, input_channels=3):
         super().__init__(
-            nn.Conv2d(3, 16, 3, padding=1), nn.SiLU(),
+            nn.Conv2d(input_channels, 16, 3, padding=1), nn.SiLU(),
             nn.Conv2d(16, 16, 3, padding=1), nn.SiLU(),
             nn.Conv2d(16, 32, 3, stride=2, padding=1), nn.SiLU(),
             nn.Conv2d(32, 32, 3, padding=1), nn.SiLU(),
@@ -43,6 +43,8 @@ class LUCIDControlNet(nn.Module):
     Args:
         unet: The fully loaded LUCID U-Net. No modules are shared with it.
         geo_embedding_dim: Geographic vector width, or zero to disable geography.
+        mask_hint: Also feed a one-channel sign mask to the hint encoder, so the
+            branch knows where the sign is (TextDiff's mask guidance).
 
     Inputs to forward are latent samples and text embeddings with batch ``2*B``
     and RGB controls with batch ``B``. The latter are repeated as
@@ -50,8 +52,11 @@ class LUCIDControlNet(nn.Module):
     ``[background_0, reference_0, background_1, reference_1, ...]`` ordering.
     """
 
-    def __init__(self, unet, geo_embedding_dim=0):
+    def __init__(self, unet, geo_embedding_dim=0, mask_hint=False):
         super().__init__()
+        if not isinstance(mask_hint, bool):
+            raise ValueError("mask_hint must be a boolean")
+        self.mask_hint = mask_hint
         if (isinstance(geo_embedding_dim, bool) or not isinstance(geo_embedding_dim, int)
                 or geo_embedding_dim < 0):
             raise ValueError("geo_embedding_dim must be a nonnegative integer")
@@ -98,7 +103,7 @@ class LUCIDControlNet(nn.Module):
             zero_module(nn.Conv2d(channel, channel, 1)) for channel in channels
         )
         self.controlnet_mid_block = zero_module(nn.Conv2d(channels[-1], channels[-1], 1))
-        self.hint_encoder = HintEncoder(self.conv_in.out_channels)
+        self.hint_encoder = HintEncoder(self.conv_in.out_channels, 4 if mask_hint else 3)
         reference = next(self.conv_in.parameters())
         for module in (self.hint_encoder, self.controlnet_down_blocks, self.controlnet_mid_block):
             module.to(device=reference.device, dtype=reference.dtype)
@@ -133,7 +138,8 @@ class LUCIDControlNet(nn.Module):
         if not (geo_embedding.float().abs().amax(dim=-1) > 0).all():
             raise ValueError("geo_embedding must contain a nonzero vector for every image")
 
-    def forward(self, sample, timestep, encoder_hidden_states, control_image, geo_embedding=None):
+    def forward(self, sample, timestep, encoder_hidden_states, control_image, geo_embedding=None,
+                hint_mask=None):
         if sample.ndim != 4 or sample.shape[0] % 2:
             raise ValueError("Latent sample batch must contain adjacent pairs (2*B)")
         if control_image.ndim != 4 or control_image.shape[1] != 3:
@@ -145,6 +151,17 @@ class LUCIDControlNet(nn.Module):
         if tuple(control_image.shape[-2:]) != tuple(8 * dim for dim in sample.shape[-2:]):
             raise ValueError("Control image dimensions must be 8 times latent dimensions")
         self.validate_geo_embedding(geo_embedding, control_image.shape[0])
+        if self.mask_hint:
+            if hint_mask is None:
+                raise ValueError("hint_mask is required for a mask-hint ControlNet")
+            if hint_mask.ndim == 3:
+                hint_mask = hint_mask.unsqueeze(1)
+            expected = (control_image.shape[0], 1, *control_image.shape[-2:])
+            if tuple(hint_mask.shape) != expected:
+                raise ValueError(f"hint_mask must have shape {expected} (or BHW)")
+            control_image = torch.cat([control_image, hint_mask.to(control_image)], dim=1)
+        elif hint_mask is not None:
+            raise ValueError("hint_mask was supplied to a model without mask_hint")
 
         if self.center_input_sample:
             sample = 2 * sample - 1.0

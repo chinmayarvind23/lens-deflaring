@@ -92,7 +92,11 @@ ALLOW_SINGLE_PAIR_RENAME = True # @param {type:"boolean"}
 RESIZE_MATCHING_ASPECT = True # @param {type:"boolean"}
 SIGN_LOSS_WEIGHT = 5.0 # @param {type:"number"}
 OUTSIDE_LOSS_WEIGHT = 1.0 # @param {type:"number"}
-# These two region losses are enabled only when the mask/ directory exists.
+# L1 on image gradients inside the sign (letter/symbol strokes). 0 turns it off.
+SIGN_EDGE_LOSS_WEIGHT = 0.0 # @param {type:"number"}
+# Feed the sign mask to the ControlNet as a 4th hint channel. Inference then needs masks too.
+MASK_HINT = False # @param {type:"boolean"}
+# These region losses and the mask hint are enabled only when the mask/ directory exists.
 WARM_START_CHECKPOINT = "" # @param {type:"string"}
 # Warm start loads branch weights into a NEW optimizer; it is not an exact resume.
 RANGED_DOWNLOAD = False # @param {type:"boolean"}
@@ -121,7 +125,9 @@ if RESOLUTION < 64 or RESOLUTION % 64:
     raise ValueError("RESOLUTION must be a positive multiple of 64")
 if not math.isfinite(LEARNING_RATE) or LEARNING_RATE <= 0:
     raise ValueError("LEARNING_RATE must be finite and positive")
-if any(not math.isfinite(v) or v < 0 for v in (SIGN_LOSS_WEIGHT, OUTSIDE_LOSS_WEIGHT)):
+if not isinstance(MASK_HINT, bool):
+    raise ValueError("MASK_HINT must be True or False")
+if any(not math.isfinite(v) or v < 0 for v in (SIGN_LOSS_WEIGHT, OUTSIDE_LOSS_WEIGHT, SIGN_EDGE_LOSS_WEIGHT)):
     raise ValueError("Region loss weights must be finite and nonnegative")
 OUTPUT_ROOT = str(Path(OUTPUT_ROOT).expanduser().resolve())
 if not Path(OUTPUT_ROOT).is_relative_to(Path("/content/drive/MyDrive").resolve()):
@@ -452,6 +458,15 @@ def build_training_command():
     if (train_root / "mask").is_dir():
         command += ["--mask_dir", str(train_root / "mask"), "--lambda_sign", str(SIGN_LOSS_WEIGHT),
                     "--lambda_outside", str(OUTSIDE_LOSS_WEIGHT)]
+        # Added only when used, so older pinned revisions without these options still run.
+        if SIGN_EDGE_LOSS_WEIGHT:
+            command += ["--lambda_sign_edge", str(SIGN_EDGE_LOSS_WEIGHT)]
+        if MASK_HINT:
+            if (LOCAL_DATA / "val").is_dir() and not (LOCAL_DATA / "val" / "mask").is_dir():
+                raise FileNotFoundError("MASK_HINT needs val/mask as well as train mask/")
+            command += ["--mask_hint"]
+    elif MASK_HINT or SIGN_EDGE_LOSS_WEIGHT:
+        raise FileNotFoundError("MASK_HINT and SIGN_EDGE_LOSS_WEIGHT need a mask/ folder in the training data")
     if (LOCAL_DATA / "val").is_dir():
         command += ["--val_dir", str(LOCAL_DATA / "val")]
     if WARM_START_CHECKPOINT:
@@ -508,7 +523,7 @@ if PREVIEW_DATA.exists():
     raise FileExistsError("Preview working folder already exists; use the displayed results or start a new run")
 PREVIEW_KEYS = [p.relative_to(preview_source / "input") for p in sorted((preview_source / "input").rglob("*.png"))][:PREVIEW_IMAGES]
 for key in PREVIEW_KEYS:
-    for modality in ("input", "gt", "control"):
+    for modality in ("input", "gt", "control", "mask"):
         source = preview_source / modality / key
         if source.is_file():
             destination = PREVIEW_DATA / modality / key
@@ -522,6 +537,9 @@ inference = [MODEL_PYTHON, "-u", PROJECT_DIR / "infer_controlnet.py", "--device"
              "--seed", str(SEED), "--local_files_only"]
 if (PREVIEW_DATA / "control").is_dir():
     inference += ["--control_dir", PREVIEW_DATA / "control"]
+if MASK_HINT:
+    (PREVIEW_DATA / "mask").mkdir(parents=True, exist_ok=True)  # photos without a mask get an empty one
+    inference += ["--mask_hint", "--mask_dir", PREVIEW_DATA / "mask"]
 run_command(inference, cwd=PROJECT_DIR, log_path=RUN_DIR / "inference-console.log")
 print("Preview dataset:", PREVIEW_SPLIT)
 if PREVIEW_SPLIT == "train":

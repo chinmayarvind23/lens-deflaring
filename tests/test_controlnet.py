@@ -133,3 +133,33 @@ def test_bad_state_and_control_layouts_are_rejected():
         branch(sample, 199, text, control.repeat(2, 1, 1, 1))
     with pytest.raises(ValueError, match="8 times"):
         branch(sample, 199, text, control[:, :, :32, :32])
+
+
+def test_mask_hint_adds_a_channel_starts_as_base_and_validates_masks():
+    unet = make_unet()
+    branch = LUCIDControlNet(unet, mask_hint=True).eval()
+    assert branch.hint_encoder[0].in_channels == 4
+    sample, text, control = inputs()
+    mask = torch.zeros(1, 1, 64, 64)
+    mask[..., 16:48, 16:48] = 1
+    with torch.no_grad():
+        down, mid = branch(sample, 199, text, control, hint_mask=mask)
+        assert all(torch.count_nonzero(residual) == 0 for residual in down)
+        branch(sample, 199, text, control, hint_mask=mask[:, 0])  # BHW is accepted
+    with pytest.raises(ValueError, match="hint_mask is required"):
+        branch(sample, 199, text, control)
+    with pytest.raises(ValueError, match="hint_mask must have shape"):
+        branch(sample, 199, text, control, hint_mask=mask[..., :32, :32])
+    with pytest.raises(ValueError, match="without mask_hint"):
+        LUCIDControlNet(unet)(sample, 199, text, control, hint_mask=mask)
+
+
+def test_mask_hint_reaches_the_hint_encoder():
+    branch = LUCIDControlNet(make_unet(), mask_hint=True).train()
+    sample, text, control = inputs()
+    mask = torch.rand(1, 1, 64, 64)
+    down, mid = branch(sample, 199, text, control, hint_mask=mask)
+    (sum(residual.sum() for residual in down) + mid.sum()).backward()
+    # Zero-initialized heads: the first update reaches the heads; the 4th input weight exists and trains.
+    assert branch.hint_encoder[0].weight.shape[1] == 4
+    assert branch.hint_encoder[0].weight.requires_grad

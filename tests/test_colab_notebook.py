@@ -268,7 +268,7 @@ def test_embedded_preparation_runs_standalone_on_a_user_style_pair(tmp_path):
         assert image.size == (64, 64)
 
 
-def training_builder(tmp_path, with_optional):
+def training_builder(tmp_path, with_optional, **overrides):
     local = tmp_path / "data"
     (local / "train/input").mkdir(parents=True)
     (local / "train/gt").mkdir()
@@ -280,7 +280,9 @@ def training_builder(tmp_path, with_optional):
                      GRADIENT_ACCUMULATION=4, LEARNING_RATE=5e-6, MIXED_PRECISION="fp16",
                      MAX_STEPS=10, CHECKPOINT_EVERY=5, VALIDATE_EVERY=5, PREVIEW_IMAGES=2,
                      PROMPT="enhance this low-light image", SEED=42, SIGN_LOSS_WEIGHT=5.,
-                     OUTSIDE_LOSS_WEIGHT=1., WARM_START_CHECKPOINT="")
+                     OUTSIDE_LOSS_WEIGHT=1., SIGN_EDGE_LOSS_WEIGHT=0., MASK_HINT=False,
+                     WARM_START_CHECKPOINT="")
+    namespace.update(overrides)
     definition = next(node for node in ast.parse(source("train")).body if isinstance(node, ast.FunctionDef))
     exec(compile(ast.Module(body=[definition], type_ignores=[]), "build-command", "exec"), namespace)
     return namespace["build_training_command"]
@@ -309,3 +311,20 @@ def test_model_commands_use_isolated_interpreter_and_no_kernel_package_replaceme
     assert "torch==2.5.1" in environment and "torchvision==0.20.1" in environment
     assert '"--recurse-submodules"' in source("clone") or '"submodule", "update", "--init", "--recursive"' in source("clone")
     assert "os.kill" not in environment and "restart" not in environment.lower().splitlines()[-1]
+
+
+def test_sign_edge_loss_and_mask_hint_reach_the_actual_cli(monkeypatch, tmp_path):
+    import train_controlnet
+    builder = training_builder(tmp_path, True, SIGN_EDGE_LOSS_WEIGHT=2., MASK_HINT=True)
+    with pytest.raises(FileNotFoundError, match="val/mask"):
+        builder()
+    (tmp_path / "data/val/mask").mkdir()
+    command = builder()
+    monkeypatch.setattr(sys, "argv", command[2:])
+    args = train_controlnet.parse_args()
+    assert args.lambda_sign_edge == 2. and args.mask_hint
+
+
+def test_sign_options_without_masks_fail_clearly(tmp_path):
+    with pytest.raises(FileNotFoundError, match="need a mask/ folder"):
+        training_builder(tmp_path, False, MASK_HINT=True)()

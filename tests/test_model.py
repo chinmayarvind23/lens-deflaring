@@ -179,3 +179,24 @@ def test_flare_large_batchnorm_buffers_remain_fp32_and_bypass_autocast():
 def test_invalid_checkpoint_fails_before_network_access(tmp_path):
     with pytest.raises(FileNotFoundError, match="LUCID"):
         LUCIDControlNetModel(lucid_checkpoint=tmp_path / "missing.pt")
+
+
+def test_mask_hint_model_requires_mask_and_checkpoints_record_it(tmp_path):
+    model = tiny_model()
+    model.controlnet = LUCIDControlNet(model.unet, mask_hint=True)
+    model.model_config["mask_hint"] = True
+    image = torch.rand(1, 3, 64, 64)
+    mask = torch.ones(1, 1, 64, 64)
+    model.eval()
+    with torch.no_grad():
+        with pytest.raises(ValueError, match="pass hint_mask"):
+            model(image)
+        model(image, hint_mask=mask)
+        model(image, conditioning_scale=0)  # base LUCID needs no mask
+    destination = tmp_path / "mask.pt"
+    model.save_controlnet(destination)
+    plain = tiny_model()
+    with pytest.raises(ValueError, match="mask_hint differs"):
+        plain.load_controlnet(destination)
+    with torch.no_grad(), pytest.raises(ValueError, match="without mask_hint"):
+        plain.eval()(image, hint_mask=mask)

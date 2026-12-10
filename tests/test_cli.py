@@ -37,6 +37,9 @@ def make_image(path, size=(64, 64), color=(127, 127, 127)):
     ["--lambda_l2", "0", "--lambda_lpips", "0"],
     ["--lambda_sign", "1"],
     ["--lambda_outside", "1"],
+    ["--lambda_sign_edge", "1"],
+    ["--lambda_sign_edge", "-1", "--mask_dir", "unused-mask"],
+    ["--mask_hint"],
 ])
 def test_training_rejects_invalid_settings(monkeypatch, arguments):
     set_arguments(monkeypatch, "train_controlnet.py", "--input_dir", "unused",
@@ -73,7 +76,7 @@ class TinyRestorer(nn.Module):
         return self.controlnet.parameters()
 
     def forward(self, image, control_image=None, prompt=None,
-                conditioning_scale=1.0, return_baseline=False):
+                conditioning_scale=1.0, return_baseline=False, hint_mask=None):
         assert torch.equal(image, control_image)
         self.history.append({"training": self.training, "scale": conditioning_scale,
                              "weight": self.controlnet.weight.detach().item()})
@@ -196,3 +199,38 @@ def test_image_export_clamps_and_rounds_without_retaining_gradients():
     assert output.size == (2, 1)
     assert output.getpixel((0, 0)) == (0, 128, 255)
     assert output.getpixel((1, 0)) == (255, 0, 64)
+
+
+def test_inference_with_mask_hint_passes_masks_and_empty_masks(monkeypatch, tmp_path):
+    make_image(tmp_path / "input" / "a.png")
+    make_image(tmp_path / "input" / "b.png")
+    Image.new("L", (64, 64), 255).save(tmp_path / "mask_a.png")
+    (tmp_path / "mask").mkdir()
+    (tmp_path / "mask_a.png").rename(tmp_path / "mask" / "a.png")
+    seen = []
+
+    class MaskRestorer(TinyRestorer):
+        def forward(self, image, control_image=None, prompt=None, conditioning_scale=1.0,
+                    return_baseline=False, hint_mask=None):
+            seen.append(hint_mask)
+            return super().forward(image, control_image, prompt, conditioning_scale, return_baseline)
+
+    model = MaskRestorer()
+    monkeypatch.setattr(infer_controlnet, "LUCIDControlNetModel", lambda **kwargs: model)
+    set_arguments(monkeypatch, "infer_controlnet.py", "--input_dir", tmp_path / "input",
+                  "--output_dir", tmp_path / "results", "--resolution", "64", "--device", "cpu",
+                  "--controlnet_checkpoint", tmp_path / "control.pt", "--mask_hint",
+                  "--mask_dir", tmp_path / "mask")
+    infer_controlnet.main()
+    assert [tuple(mask.shape) for mask in seen] == [(1, 1, 64, 64)] * 2
+    assert seen[0].min() == 1 and seen[1].max() == 0
+
+
+@pytest.mark.parametrize("arguments", [["--mask_hint"], ["--mask_dir", "unused-mask"]])
+def test_inference_mask_options_must_be_used_together(monkeypatch, tmp_path, arguments):
+    make_image(tmp_path / "input" / "a.png")
+    set_arguments(monkeypatch, "infer_controlnet.py", "--input_dir", tmp_path / "input",
+                  "--output_dir", tmp_path / "results", "--resolution", "64", "--device", "cpu", *arguments)
+    with pytest.raises(SystemExit) as error:
+        infer_controlnet.main()
+    assert error.value.code == 2

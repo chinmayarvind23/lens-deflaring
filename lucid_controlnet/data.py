@@ -48,10 +48,13 @@ class PairedSigns(Dataset):
     Pair keys are relative paths without the final extension. Masks use white for
     the sign and black for its surroundings; grayscale values are soft weights.
     Training uses one shared crop, with no flips that could reverse sign content.
+    With ``missing_masks_are_empty``, images without a mask file get an all-zero
+    mask ("no sign") instead of an error; meant for inference on new photos.
     """
 
     def __init__(self, input_dir, target_dir=None, control_dir=None, mask_dir=None,
-                 resolution=512, training=False, geo_embeddings_dir=None, geo_embedding_dim=0):
+                 resolution=512, training=False, geo_embeddings_dir=None, geo_embedding_dim=0,
+                 missing_masks_are_empty=False):
         if resolution < 64 or resolution % 64:
             raise ValueError("resolution must be a positive multiple of 64")
         if target_dir and Path(input_dir).resolve() == Path(target_dir).resolve():
@@ -70,7 +73,13 @@ class PairedSigns(Dataset):
         self.controls = image_index(control_dir) if control_dir else None
         self.masks = image_index(mask_dir) if mask_dir else None
         self.resolution, self.training = resolution, training
+        self.missing_masks_are_empty = bool(missing_masks_are_empty)
         for name, index in [("target", self.targets), ("control", self.controls), ("mask", self.masks)]:
+            if name == "mask" and index is not None and self.missing_masks_are_empty:
+                extra = sorted(index.keys() - self.inputs.keys())[:8]
+                if extra:
+                    raise ValueError(f"Mask images without a matching input: {extra}")
+                continue
             if index is not None and index.keys() != self.inputs.keys():
                 missing = sorted(self.inputs.keys() - index.keys())[:8]
                 extra = sorted(index.keys() - self.inputs.keys())[:8]
@@ -88,8 +97,10 @@ class PairedSigns(Dataset):
         key = self.keys[index]
         images = {"input": read_image(self.inputs[key])}
         for name, mapping in [("target", self.targets), ("control", self.controls), ("mask", self.masks)]:
-            if mapping is not None:
+            if mapping is not None and (name != "mask" or key in mapping):
                 images[name] = read_image(mapping[key], mask=name == "mask")
+            elif mapping is not None:
+                images[name] = Image.new("L", images["input"].size, 0)
         size = images["input"].size
         if any(image.size != size for image in images.values()):
             raise ValueError(f"Unaligned dimensions for {key}; all paired files must have the same oriented size")

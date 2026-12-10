@@ -113,3 +113,19 @@ def test_invalid_resolution_fails_before_loading(tmp_path, resolution):
 def test_empty_directory_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="No supported images"):
         image_index(tmp_path)
+
+
+def test_missing_masks_can_be_empty_for_inference(tmp_path):
+    write_image(tmp_path / "input" / "a.png")
+    write_image(tmp_path / "input" / "b.png")
+    write_image(tmp_path / "mask" / "a.png", color=(255, 255, 255))
+    with pytest.raises(ValueError, match="Unmatched mask"):
+        PairedSigns(tmp_path / "input", mask_dir=tmp_path / "mask", resolution=64)
+    dataset = PairedSigns(tmp_path / "input", mask_dir=tmp_path / "mask", resolution=64,
+                          missing_masks_are_empty=True)
+    assert dataset[0]["mask"].shape == (1, 64, 64) and dataset[0]["mask"].min() == 1
+    assert dataset[1]["mask"].shape == (1, 64, 64) and dataset[1]["mask"].max() == 0
+    write_image(tmp_path / "mask" / "stray.png")
+    with pytest.raises(ValueError, match="without a matching input"):
+        PairedSigns(tmp_path / "input", mask_dir=tmp_path / "mask", resolution=64,
+                    missing_masks_are_empty=True)

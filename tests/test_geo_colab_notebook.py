@@ -208,7 +208,8 @@ def training_builder(tmp_path, optional):
                      RESOLUTION=512, BATCH_SIZE=1, GRADIENT_ACCUMULATION=4, LEARNING_RATE=5e-6,
                      MIXED_PRECISION="fp16", MAX_STEPS=10, CHECKPOINT_EVERY=5, VALIDATE_EVERY=5,
                      PREVIEW_IMAGES=2, PROMPT="enhance this low-light image", SEED=42,
-                     SIGN_LOSS_WEIGHT=5., OUTSIDE_LOSS_WEIGHT=1., WARM_START_CHECKPOINT="")
+                     SIGN_LOSS_WEIGHT=5., OUTSIDE_LOSS_WEIGHT=1., SIGN_EDGE_LOSS_WEIGHT=0., MASK_HINT=False,
+                     WARM_START_CHECKPOINT="")
     return function("train", "build_training_command", namespace)
 
 
@@ -244,7 +245,7 @@ def test_saved_checkpoint_preview_keeps_each_images_exact_embedding(tmp_path):
                      PREVIEW_IMAGES=2, shutil=shutil, MODEL_PYTHON=Path(sys.executable),
                      PROJECT_DIR=ROOT, RUN_DIR=tmp_path / "run", MIXED_PRECISION="fp16",
                      LATEST_CHECKPOINT=tmp_path / "trained.pt", RESOLUTION=512, SEED=42,
-                     PROMPT="enhance this low-light image", GEO_EMBEDDING_DIM=256,
+                     PROMPT="enhance this low-light image", GEO_EMBEDDING_DIM=256, MASK_HINT=False,
                      run_command=lambda command, **kwargs: captured.append(command))
     # Colab's staging root is replaced only for this filesystem-level test.
     code = source("preview-inference").replace('Path("/content")', f"Path({str(tmp_path)!r})")

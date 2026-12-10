@@ -45,17 +45,23 @@ def parse_args():
     parser.add_argument("--lambda_lpips", type=float, default=1.0)
     parser.add_argument("--lambda_sign", type=float, default=0.0)
     parser.add_argument("--lambda_outside", type=float, default=0.0)
+    parser.add_argument("--lambda_sign_edge", type=float, default=0.0,
+                        help="L1 on image gradients inside the sign mask (TextDiff-style edge loss)")
     args = parser.parse_args()
     validate_geo_arguments(args, parser)
     for name in ("batch_size", "gradient_accumulation_steps", "max_steps", "checkpointing_steps",
                  "validation_steps", "max_validation_images"):
         if getattr(args, name) < 1:
             parser.error(f"--{name} must be positive")
-    weights = [args.lambda_l2, args.lambda_lpips, args.lambda_sign, args.lambda_outside]
+    weights = [args.lambda_l2, args.lambda_lpips, args.lambda_sign, args.lambda_outside, args.lambda_sign_edge]
     if not all(math.isfinite(weight) for weight in weights) or min(weights) < 0 or sum(weights) == 0:
         parser.error("Loss weights must be nonnegative with at least one positive weight")
-    if (args.lambda_sign or args.lambda_outside) and not args.mask_dir:
-        parser.error("--mask_dir is required for sign/outside losses")
+    if (args.lambda_sign or args.lambda_outside or args.lambda_sign_edge) and not args.mask_dir:
+        parser.error("--mask_dir is required for sign/sign edge/outside losses")
+    if args.mask_hint and not args.mask_dir:
+        parser.error("--mask_hint requires --mask_dir")
+    if args.mask_hint and args.val_dir and not (Path(args.val_dir) / "mask").is_dir():
+        parser.error("--mask_hint requires --val_dir/mask for validation")
     if (not math.isfinite(args.learning_rate) or not math.isfinite(args.max_grad_norm)
             or args.learning_rate <= 0 or args.num_workers < 0 or args.max_grad_norm <= 0):
         parser.error("learning_rate/max_grad_norm must be positive and num_workers nonnegative")
@@ -84,8 +90,9 @@ def validate(model, dataset, accelerator, args, step):
             source = item["input"].unsqueeze(0).to(accelerator.device)
             control = item["control"].unsqueeze(0).to(accelerator.device)
             with accelerator.autocast():
+                hint = item["mask"].unsqueeze(0).to(accelerator.device) if args.mask_hint else None
                 result = model(source, control_image=control, prompt=args.prompt, return_baseline=True,
-                               **geographic_kwargs(item, accelerator.device, batched=False))
+                               hint_mask=hint, **geographic_kwargs(item, accelerator.device, batched=False))
             pred = result["enhanced_image"][0].float().cpu()
             mse += (pred - item["target"]).square().mean().item()
             tiles = [item["input"], result["baseline_image"][0], pred, item["target"]]
@@ -166,12 +173,15 @@ def main():
             with accelerator.accumulate(model):
                 with accelerator.autocast():
                     result = model(batch["input"], control_image=batch["control"], prompt=args.prompt,
-                                   return_baseline=args.lambda_outside > 0, **geographic_kwargs(batch))
+                                   return_baseline=args.lambda_outside > 0,
+                                   hint_mask=batch["mask"] if args.mask_hint else None,
+                                   **geographic_kwargs(batch))
                     loss, metrics = restoration_loss(
                         result["enhanced_image"], batch["target"], lpips_model=perceptual,
                         mask=batch.get("mask"), baseline=result.get("baseline_image"),
                         lambda_l2=args.lambda_l2, lambda_lpips=args.lambda_lpips,
-                        lambda_sign=args.lambda_sign, lambda_outside=args.lambda_outside)
+                        lambda_sign=args.lambda_sign, lambda_outside=args.lambda_outside,
+                        lambda_sign_edge=args.lambda_sign_edge)
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Non-finite loss; retry with --mixed_precision no")
                 accelerator.backward(loss)

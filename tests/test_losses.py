@@ -93,3 +93,40 @@ def test_shape_mismatch_is_rejected():
         region_mse(torch.zeros(1, 3, 2, 2), torch.zeros(1, 3, 2, 1), torch.ones(1, 1, 2, 2))
     with pytest.raises(ValueError, match="Mask must"):
         region_mse(torch.zeros(1, 3, 2, 2), torch.zeros(1, 3, 2, 2), torch.ones(1, 3, 2, 2))
+
+
+def test_sign_edge_loss_compares_gradients_only_inside_the_sign():
+    from lucid_controlnet.losses import region_gradient_l1
+    target = torch.zeros(1, 3, 4, 4)
+    target[..., :, 2:] = 1  # one vertical edge between columns 1 and 2
+    mask = torch.ones(1, 1, 4, 4)
+    # A uniform brightness shift has the same gradients: no edge loss.
+    assert region_gradient_l1(target + 0.3, target, mask).item() == pytest.approx(0, abs=1e-6)
+    # A blurred edge has different gradients, so it is penalized.
+    blurred = target.clone()
+    blurred[..., :, 1] = 0.5
+    blurred[..., :, 2] = 0.5
+    assert region_gradient_l1(blurred, target, mask).item() > 0
+    # Outside the sign the same blur is ignored, and empty images give a zero.
+    outside = torch.zeros(1, 1, 4, 4)
+    outside[..., :, 3:] = 1
+    assert region_gradient_l1(blurred, target, outside).item() == pytest.approx(0, abs=1e-6)
+    prediction = blurred.clone().requires_grad_(True)
+    loss = region_gradient_l1(prediction, target, torch.zeros(1, 4, 4))
+    assert loss.item() == 0
+    loss.backward()
+    assert prediction.grad.count_nonzero().item() == 0
+
+
+def test_sign_edge_term_is_weighted_reported_and_needs_masks():
+    prediction = torch.rand(2, 3, 8, 8, requires_grad=True)
+    target = torch.rand(2, 3, 8, 8, requires_grad=True)
+    mask = torch.ones(2, 1, 8, 8)
+    loss, metrics = restoration_loss(prediction, target, mask=mask, lambda_l2=0, lambda_lpips=0,
+                                     lambda_sign_edge=0.5)
+    assert loss.item() == pytest.approx(0.5 * metrics["sign_edge"].item())
+    loss.backward()
+    assert prediction.grad.abs().sum() > 0
+    assert target.grad is None
+    with pytest.raises(ValueError, match="require sign masks"):
+        restoration_loss(prediction, target, lambda_l2=0, lambda_lpips=0, lambda_sign_edge=1)
