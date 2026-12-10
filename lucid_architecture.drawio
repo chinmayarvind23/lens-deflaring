@@ -1,0 +1,182 @@
+<mxfile host="65bd71144e">
+    <diagram id="lucid-base" name="Base LUCID">
+        <mxGraphModel dx="2274" dy="1676" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2300" pageHeight="700" math="0" shadow="0">
+            <root>
+                <mxCell id="0"/>
+                <mxCell id="1" parent="0"/>
+                <mxCell id="s1" parent="1" style="rounded=1;arcSize=4;dashed=1;fillColor=none;strokeColor=#999999;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Stage 1 · Flare disentanglement (frozen)" vertex="1">
+                    <mxGeometry height="360" width="560" x="180" y="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="s2" parent="1" style="rounded=1;arcSize=4;dashed=1;fillColor=none;strokeColor=#999999;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Stage 2 · Two-state pair" vertex="1">
+                    <mxGeometry height="360" width="250" x="930" y="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="s3" parent="1" style="rounded=1;arcSize=4;dashed=1;fillColor=none;strokeColor=#999999;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Stage 3 · VAE encoder (frozen)" vertex="1">
+                    <mxGeometry height="360" width="220" x="1210" y="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="s4" parent="1" style="rounded=1;arcSize=4;dashed=1;fillColor=none;strokeColor=#999999;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Stage 4 · One-step diffusion (frozen)" vertex="1">
+                    <mxGeometry height="460" width="300" x="1460" y="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="s5" parent="1" style="rounded=1;arcSize=4;dashed=1;fillColor=none;strokeColor=#999999;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Stage 5 · VAE decoder (frozen)" vertex="1">
+                    <mxGeometry height="360" width="260" x="1790" y="40" as="geometry"/>
+                </mxCell>
+                <mxCell id="in" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="&lt;b&gt;Flared night photo I&lt;/b&gt;&lt;br&gt;RGB, 512×512, [0,1]" vertex="1">
+                    <mxGeometry height="60" width="140" x="20" y="200" as="geometry"/>
+                </mxCell>
+                <mxCell id="ctx" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="Background context C" vertex="1">
+                    <mxGeometry height="50" width="130" x="380" y="90" as="geometry"/>
+                </mxCell>
+                <mxCell id="wBISWKP9Cm6NVw-ZH-DD-1" edge="1" parent="1" source="bg" style="edgeStyle=none;html=1;" target="ctx" value="">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="bg" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="Background B&lt;br&gt;(flare-free estimate)" vertex="1">
+                    <mxGeometry height="50" width="130" x="380" y="195" as="geometry"/>
+                </mxCell>
+                <mxCell id="fl" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="Flare layer F" vertex="1">
+                    <mxGeometry height="50" width="130" x="380" y="300" as="geometry"/>
+                </mxCell>
+                <mxCell id="p" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="&lt;b&gt;Processed image P&lt;/b&gt;&lt;br&gt;(dark, noise in flare areas)" vertex="1">
+                    <mxGeometry height="60" width="140" x="770" y="200" as="geometry"/>
+                </mxCell>
+                <mxCell id="out" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="&lt;b&gt;Restored image&lt;/b&gt;&lt;br&gt;flare removed, brightened" vertex="1">
+                    <mxGeometry height="60" width="160" x="2080" y="200" as="geometry"/>
+                </mxCell>
+                <mxCell id="fdn" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="&lt;b&gt;Flare Disentanglement Network&lt;/b&gt;" vertex="1">
+                    <mxGeometry height="80" width="150" x="200" y="190" as="geometry"/>
+                </mxCell>
+                <mxCell id="inj" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;align=left;spacingLeft=6;" value="&lt;b&gt;background_with_noise_injection&lt;/b&gt;&lt;br&gt;1. flare mask refined from F&lt;br&gt;2. wavelet colour fix of B against I·(1−mask)&lt;br&gt;3. add noise: σ 0.02 everywhere, +0.05 in flare areas" vertex="1">
+                    <mxGeometry height="140" width="190" x="540" y="160" as="geometry"/>
+                </mxCell>
+                <mxCell id="pair" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" value="&lt;b&gt;Stack [P, I]&lt;/b&gt;, scale to [−1, 1]&lt;br&gt;state 0 = P (to be enhanced)&lt;br&gt;state 1 = I (reference)" vertex="1">
+                    <mxGeometry height="120" width="210" x="950" y="170" as="geometry"/>
+                </mxCell>
+                <mxCell id="enc" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="&lt;b&gt;VAE encoder&lt;/b&gt;&lt;br&gt;SD-Turbo VAE + LUCID LoRA&lt;br&gt;8× downsampling&lt;br&gt;→ latents z_P, z_I" vertex="1">
+                    <mxGeometry height="100" width="180" x="1230" y="180" as="geometry"/>
+                </mxCell>
+                <mxCell id="unet" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="&lt;b&gt;U-Net&lt;/b&gt; (SD-Turbo + LUCID LoRA), timestep 199&lt;br&gt;mixing-state attention: P and I attend to each other&lt;br&gt;→ noise prediction" vertex="1">
+                    <mxGeometry height="110" width="260" x="1480" y="170" as="geometry"/>
+                </mxCell>
+                <mxCell id="sched" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" value="&lt;b&gt;DDPM scheduler&lt;/b&gt;, one step → clean latent" vertex="1">
+                    <mxGeometry height="50" width="260" x="1480" y="300" as="geometry"/>
+                </mxCell>
+                <mxCell id="clip" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="&lt;b&gt;CLIP text encoder&lt;/b&gt;&lt;br&gt;fixed prompt: &quot;enhance this low-light image&quot;" vertex="1">
+                    <mxGeometry height="70" width="260" x="1480" y="400" as="geometry"/>
+                </mxCell>
+                <mxCell id="dec" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="&lt;b&gt;VAE decoder&lt;/b&gt; (LoRA)&lt;br&gt;+ skip_conv 1–4: adds 0.2 × encoder skip features of P at 4 scales" vertex="1">
+                    <mxGeometry height="110" width="220" x="1810" y="170" as="geometry"/>
+                </mxCell>
+                <mxCell id="pick" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" value="Keep state 0 only" vertex="1">
+                    <mxGeometry height="50" width="220" x="1810" y="300" as="geometry"/>
+                </mxCell>
+                <mxCell id="cn" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;fillColor=#e1d5e7;strokeColor=#9673a6;" value="&lt;b&gt;LANTERN ControlNet (not in base LUCID)&lt;/b&gt;&lt;br&gt;trainable copy of the U-Net encoder + middle block; inputs z and control image I; adds zero-initialised residuals to the U-Net skips and middle block" vertex="1">
+                    <mxGeometry height="100" width="260" x="1790" y="430" as="geometry"/>
+                </mxCell>
+                <mxCell id="lg1" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;" value="Image / tensor" vertex="1">
+                    <mxGeometry height="30" width="120" x="20" y="470" as="geometry"/>
+                </mxCell>
+                <mxCell id="lg2" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" value="Frozen network" vertex="1">
+                    <mxGeometry height="30" width="120" x="150" y="470" as="geometry"/>
+                </mxCell>
+                <mxCell id="lg3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" value="Fixed operation" vertex="1">
+                    <mxGeometry height="30" width="120" x="280" y="470" as="geometry"/>
+                </mxCell>
+                <mxCell id="lg4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;dashed=1;fillColor=#e1d5e7;strokeColor=#9673a6;" value="Trainable (ours)" vertex="1">
+                    <mxGeometry height="30" width="120" x="410" y="470" as="geometry"/>
+                </mxCell>
+                <mxCell id="lg5" parent="1" style="text;html=1;align=left;verticalAlign=middle;fontSize=11;fontColor=#666666;" value="Drawn from the code in lens-deflaring (lucid_controlnet/model.py, LUCID src/model_cfg.py), not from the paper&#39;s figure." vertex="1">
+                    <mxGeometry height="30" width="640" x="20" y="510" as="geometry"/>
+                </mxCell>
+                <mxCell id="e1" edge="1" parent="1" source="in" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="fdn">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e2" edge="1" parent="1" source="fdn" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="ctx">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e3" edge="1" parent="1" source="fdn" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="bg">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e4" edge="1" parent="1" source="fdn" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="fl">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e5" edge="1" parent="1" source="ctx" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="inj">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e6" edge="1" parent="1" source="bg" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="inj">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e7" edge="1" parent="1" source="fl" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="inj">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e8" edge="1" parent="1" source="in" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;dashed=1;fontSize=10;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="inj" value="I as colour reference">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="90" y="20"/>
+                            <mxPoint x="635" y="20"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e9" edge="1" parent="1" source="inj" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="p">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e10" edge="1" parent="1" source="p" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;fontSize=10;" target="pair" value="state 0">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e11" edge="1" parent="1" source="in" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;fontSize=10;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=1;entryDx=0;entryDy=0;" target="pair" value="original photo → state 1 (reference)">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="90" y="430"/>
+                            <mxPoint x="1055" y="430"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e12" edge="1" parent="1" source="pair" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="enc">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e13" edge="1" parent="1" source="enc" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;fontSize=10;" target="unet" value="z_P, z_I">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e14" edge="1" parent="1" source="clip" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;fontSize=10;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.75;entryDx=0;entryDy=0;" target="unet" value="text embedding">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1755" y="435"/>
+                            <mxPoint x="1755" y="252"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e15" edge="1" parent="1" source="unet" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="sched">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e16" edge="1" parent="1" source="sched" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;fontSize=10;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.75;entryDx=0;entryDy=0;" target="dec" value="clean latent">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1775" y="325"/>
+                            <mxPoint x="1775" y="252"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e17" edge="1" parent="1" source="enc" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;dashed=1;strokeColor=#d79b00;fontColor=#d79b00;fontSize=10;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" target="dec" value="skip features of P (4 scales) — bypass the U-Net">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1320" y="20"/>
+                            <mxPoint x="1920" y="20"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+                <mxCell id="e18" edge="1" parent="1" source="dec" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;" target="pick">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e19" edge="1" parent="1" source="pick" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="out">
+                    <mxGeometry relative="1" as="geometry"/>
+                </mxCell>
+                <mxCell id="e20" edge="1" parent="1" source="cn" style="edgeStyle=orthogonalEdgeStyle;html=1;endArrow=block;dashed=1;strokeColor=#9673a6;fontColor=#9673a6;fontSize=10;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=0.75;entryY=1;entryDx=0;entryDy=0;" target="unet" value="residuals into U-Net skips + middle block">
+                    <mxGeometry relative="1" as="geometry">
+                        <Array as="points">
+                            <mxPoint x="1770" y="480"/>
+                            <mxPoint x="1770" y="290"/>
+                            <mxPoint x="1675" y="290"/>
+                        </Array>
+                    </mxGeometry>
+                </mxCell>
+            </root>
+        </mxGraphModel>
+    </diagram>
+</mxfile>
