@@ -159,7 +159,7 @@ evaluate() {  # evaluate NAME GENERATED_DIR [extra args]
         --input "$BUNDLE/input" --sign_mask "$BUNDLE/sign_mask" --flare_mask "$BUNDLE/flare_mask" \
         --nr_metrics $NR_METRICS --device cuda ${TEXT_ARGS[@]+"${TEXT_ARGS[@]}"} "$@" \
         --output_dir "$WORK/eval/$name" > "$WORK/eval/$name.log" 2>&1 || { tail -20 "$WORK/eval/$name.log"; exit 1; }
-    echo "$name: $(python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['metrics']; print(', '.join(f'{k} {v[\"mean\"]:.4f}' for k,v in s.items() if v['mean'] is not None and k in ('psnr','ssim','lpips_vgg','psnr_sign','musiq')))" "$WORK/eval/$name/summary.json")"
+    echo "$name: $(python3 -c "import json,sys; s=json.load(open(sys.argv[1]))['metrics']; print(', '.join(f'{k} {v[\"mean\"]:.4f}' if isinstance(v['mean'], float) else f'{k} {v[\"mean\"]}' for k,v in s.items() if v['mean'] is not None and k in ('psnr','ssim','lpips_vgg','psnr_sign','musiq')))" "$WORK/eval/$name/summary.json")"
 }
 evaluate input "$BUNDLE/input"      # no restoration, as a lower reference
 evaluate target "$BUNDLE/target"    # the targets themselves: their no-reference quality is the ceiling
