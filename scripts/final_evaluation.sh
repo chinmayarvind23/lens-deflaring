@@ -1,17 +1,19 @@
 #!/bin/bash
-# Final evaluation: run base LUCID, run 2, run 4, the geographic run and run 5 on the 61 real photos,
-# score every output with evaluate_restoration.py, aggregate, and pack the results for download.
+# Final evaluation: run base LUCID, run 2, run 4, the geographic run and run 5 on the 56 test photos,
+# score every output with evaluate_restoration.py and flare_psnr.py, aggregate, print the report's tables,
+# and pack the results.
 #
-# On a fresh GPU server, from the repository root:
-#   1. The five Drive links below must stay shared as "Anyone with the link".
-#   2. nohup bash scripts/final_evaluation.sh > final_evaluation.log 2>&1 &
-#      tail -f final_evaluation.log
+# From the repository root on a machine with an NVIDIA GPU:
+#   nohup bash scripts/final_evaluation.sh > final_evaluation.log 2>&1 &
+#   tail -f final_evaluation.log
+# The test bundle is test_data/eval56_v2.zip (56 photos, refined targets, sign and glare masks, location
+# vectors). Checkpoints already in checkpoints/ (data_pipeline/fetch/fetch_weights.sh) are used; missing ones
+# are downloaded from the Drive links below.
 # The script is resumable: rerunning it skips finished downloads, model outputs and evaluations.
 # Results: $WORK/final-eval-results.tar (reports, tables, figures, main-seed images, provenance).
 set -euo pipefail
 
 # ---------------- Drive links (fill in) ----------------
-BUNDLE_URL="https://drive.google.com/file/d/1P5tOp8H5icdXdRhHBJzPBz08GFkzKQM8/view?usp=drive_link"   # eval61.zip            (photos, targets, sign + flare masks, location vectors, splits)
 RUN2_URL="https://drive.google.com/file/d/11V8MyAx2xghnS3B42MHtdV32wrIWxR_z/view?usp=sharing"     # run 2, step 500       (signs-20261208-015213-138975, data_v3)
 RUN4_URL="https://drive.google.com/file/d/1WMPeRVuNPSflwzbSZGYlFjlFvjF6ui1m/view?usp=sharing"     # run 4, step 1000      (signs-20261209-012918-382229, data_v4)
 GEO_URL="https://drive.google.com/file/d/1_DBBBsWEYdoFuoHTs0OvxxduvdF50MvJ/view?usp=sharing"      # geographic, step 1000 (signs-geographic-20261209-034809-385995, data_v4_geo)
@@ -20,15 +22,16 @@ RUN5_URL="https://drive.google.com/file/d/12eHpMFuua4PeI65EuzJ70qp5Bq0RzUL8/view
 SEEDS="42 43 44"            # first seed = main output; all seeds give the dispersion statistics
 PRECISION="no"              # full fp32 inference for the final numbers
 NR_METRICS="musiq niqe brisque"
-WORK="${WORK:-/workspace/final-eval}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+WORK="${WORK:-$REPO/runs/final-eval}"
 
-# Expected files (sha256 of the copies on the laptop; the geographic checkpoint is checked by its metadata)
-BUNDLE_SHA=5ddd806ab361cabef03a67734aea6f9c326168a453a9654413364336e6d37b76
+# Expected files (sha256; every checkpoint is also checked by its stored metadata below)
+BUNDLE_SHA=b82c9b472164a6b6cec7ef497eaff3fb426f9882c8e167862a6b334726b82014   # test_data/eval56_v2.zip
 RUN2_SHA=9c835667e2a876b601607f6e6329cedb7f2de44e463fec20ef47b377c3d27a14
 RUN4_SHA=421afb21f74e7cac119d77582b1fca47db3c7f5a0b517be66cf3378161f0d78d
 RUN5_SHA=1cab24d43b66dac54ccd9d93e203e6e5fe14d66d4f8dd2ef2cba2351571ef5b2
+GEO_SHA=4fcf2e6876b550f7da91f9ab7fabf0d636e8ab9d69712e0410822d252f46ac18
 
-REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 MODEL_ENV="$REPO/.lucid-work/python311"
 EVAL_ENV="$REPO/.lucid-work/eval311"
@@ -37,7 +40,11 @@ EVAL_PY="$EVAL_ENV/bin/python"
 mkdir -p "$WORK"/{checkpoints,outputs,eval,report}
 step() { echo; echo "=== $(date -u +%H:%M:%S) $* ==="; }
 
-for name in BUNDLE_URL RUN2_URL RUN4_URL GEO_URL RUN5_URL; do
+# fp32 inference runs out of memory on an 8 GB GPU (the report used a 40 GB A100).
+MEM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
+[ "${MEM:-0}" -ge 11000 ] || { echo "GPU has ${MEM:-0} MiB; fp32 inference needs more than 8 GB"; exit 1; }
+
+for name in RUN2_URL RUN4_URL GEO_URL RUN5_URL; do
     [ -n "${!name}" ] || { echo "Fill in $name at the top of $0"; exit 1; }
 done
 
@@ -46,40 +53,51 @@ git log --oneline -1
 git submodule update --init --recursive
 
 step "Python environments (uv; model env as in the GPU notebook, separate evaluation env)"
-python3 -m pip install --quiet uv gdown==5.2.0
+python3 -m pip install --quiet uv
 UV=(python3 -m uv)
 "${UV[@]}" python install 3.11
+# PyTorch 2.5.1 (cu124) as in training; GPUs newer than it supports (compute capability 10+, e.g. RTX 50xx)
+# get 2.7.1 (cu128), the first release with their kernels.
+CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1 | cut -d. -f1)
+if [ "${CC:-0}" -ge 10 ]; then
+    TORCH=(torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128)
+else
+    TORCH=(torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124)
+fi
 if [ ! -x "$MODEL_PY" ] || ! "$MODEL_PY" -c "import torch, diffusers" 2>/dev/null; then
     rm -rf "$MODEL_ENV"
     "${UV[@]}" venv --python 3.11 "$MODEL_ENV"
-    "${UV[@]}" pip install --python "$MODEL_PY" torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+    "${UV[@]}" pip install --python "$MODEL_PY" "${TORCH[@]}"
     "${UV[@]}" pip install --python "$MODEL_PY" -r requirements-controlnet.txt
 fi
 if [ ! -x "$EVAL_PY" ] || ! "$EVAL_PY" -c "import pyiqa, lpips, torch" 2>/dev/null; then
     rm -rf "$EVAL_ENV"
     "${UV[@]}" venv --python 3.11 "$EVAL_ENV"
-    "${UV[@]}" pip install --python "$EVAL_PY" torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+    "${UV[@]}" pip install --python "$EVAL_PY" "${TORCH[@]}"
     "${UV[@]}" pip install --python "$EVAL_PY" -r requirements-evaluation.txt
 fi
 "${UV[@]}" pip freeze --python "$MODEL_PY" > "$WORK/report/environment-model.txt"
 "${UV[@]}" pip freeze --python "$EVAL_PY" > "$WORK/report/environment-eval.txt"
 
-fetch() {  # fetch URL DEST [SHA256]
+fetch() {  # fetch URL DEST [SHA256]; uses checkpoints/<name> from fetch_weights.sh when present
     local url="$1" dest="$2" sha="${3:-}"
+    local local_copy="$REPO/checkpoints/$(basename "$dest")"
+    if [ ! -s "$dest" ] && [ -s "$local_copy" ]; then ln -sf "$local_copy" "$dest"; fi
     if [ ! -s "$dest" ]; then
-        python3 -m gdown --fuzzy "$url" -O "$dest.part" || \
-            curl -L -o "$dest.part" "https://drive.usercontent.google.com/download?id=$(python3 -c "import re,sys; m=re.search(r'[-\w]{25,}', sys.argv[1]); print(m.group(0) if m else sys.argv[1])" "$url")&export=download&confirm=t"
+        local id; id=$(python3 -c "import re,sys; print(re.search(r'/d/([-\w]{25,})', sys.argv[1]).group(1))" "$url")
+        curl -fL# --retry 3 -o "$dest.part" "https://drive.usercontent.google.com/download?id=$id&export=download&confirm=t"
         mv "$dest.part" "$dest"
     fi
     if [ -n "$sha" ]; then echo "$sha  $dest" | sha256sum -c; fi
 }
 
 step "Downloads"
-fetch "$BUNDLE_URL" "$WORK/eval61.zip" "$BUNDLE_SHA"
-[ -d "$WORK/eval61" ] || (cd "$WORK" && python3 -c "import zipfile; zipfile.ZipFile('eval61.zip').extractall('.')")
+echo "$BUNDLE_SHA  test_data/eval56_v2.zip" | sha256sum -c
+[ -d "$WORK/eval61" ] || python3 -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
+    test_data/eval56_v2.zip "$WORK"   # the folder inside is named eval61 (the bundle format), holding 56 photos
 fetch "$RUN2_URL" "$WORK/checkpoints/run2.pt" "$RUN2_SHA"
 fetch "$RUN4_URL" "$WORK/checkpoints/run4.pt" "$RUN4_SHA"
-fetch "$GEO_URL"  "$WORK/checkpoints/geo.pt"
+fetch "$GEO_URL"  "$WORK/checkpoints/geo.pt" "$GEO_SHA"
 fetch "$RUN5_URL" "$WORK/checkpoints/run5.pt" "$RUN5_SHA"
 BUNDLE="$WORK/eval61"
 echo "Photos: $(ls "$BUNDLE/input" | wc -l)"
@@ -171,7 +189,15 @@ done
 
 step "Aggregate"
 "$EVAL_PY" scripts/aggregate_evaluation.py --eval_dir "$WORK/eval" --models input base run2 run4 geo run5 target \
-    --reference base --bundle "$BUNDLE" --outputs "$WORK/outputs" --seed_dir "seed${SEED_LIST[0]}" --out "$WORK/report"
+    --reference base --bundle "$BUNDLE" --outputs "$WORK/outputs" --seed_dir "seed${SEED_LIST[0]}" --out "$WORK/report" \
+    --groups all unseen_by_all_models with_sign_mask
+"$EVAL_PY" scripts/flare_psnr.py --bundle "$BUNDLE" --outputs "$WORK/outputs" --models base run2 run4 geo run5 \
+    --seeds "seed${SEED_LIST[0]}" --reference base --out "$WORK/flare-psnr"
+
+step "Report tables and brightness check"
+"$EVAL_PY" scripts/report_tables.py --report "$WORK/report" --flare "$WORK/flare-psnr"
+"$EVAL_PY" scripts/brightness_check.py --bundle "$BUNDLE" --outputs "$WORK/outputs" --seed_dir "seed${SEED_LIST[0]}" \
+    --out "$WORK/report/brightness_check.json"
 cp "$BUNDLE/splits.json" "$BUNDLE/manifest.json" "$WORK/report/"
 git rev-parse HEAD > "$WORK/report/repository_revision.txt"
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader > "$WORK/report/gpu.txt"
@@ -179,7 +205,7 @@ nvidia-smi --query-gpu=name,driver_version --format=csv,noheader > "$WORK/report
 step "Pack"
 cd "$WORK"
 # Signed residual .npy arrays are large; the PNG flare layers are kept.
-tar cf final-eval-results.tar --exclude='*.npy' report eval outputs/*-seed*.log outputs/*/seed${SEED_LIST[0]}
+tar cf final-eval-results.tar --exclude='*.npy' report flare-psnr eval outputs/*-seed*.log outputs/*/seed${SEED_LIST[0]}
 tar cf final-eval-all-seeds.tar outputs
 ls -la final-eval-results.tar final-eval-all-seeds.tar
 echo "ALL_DONE"

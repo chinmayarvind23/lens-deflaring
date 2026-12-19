@@ -92,6 +92,9 @@ def build():
     cells["intro"] = cell("intro", INTRO, "markdown")
     settings = cells["settings"]["source"]
     settings = replace_once(settings, 'RUN_NAME = "signs"', 'RUN_NAME = "signs-geographic"')
+    # The Geo run's training set (data/synthetic_geo from data_pipeline/run_synthetic.sh), as used for the report.
+    settings = replace_once(settings, 'DATA_ZIP_URL = "" # @param {type:"string"}',
+                            'DATA_ZIP_URL = "https://drive.google.com/file/d/1k28pzudqlBpBTGGQ3jGvVb4D4-G6RdpN/view?usp=sharing"')
     settings = replace_once(settings, 'PREVIEW_IMAGES = 4 # @param {type:"integer"}',
                             'PREVIEW_IMAGES = 4 # @param {type:"integer"}\n'
                             'LOCATION_SOURCE = "auto" # @param ["auto", "csv", "exif"]\n'

@@ -22,8 +22,11 @@ def cells():
 
 
 def test_notebook_is_up_to_date_with_builder():
+    # The committed notebook keeps the outputs of the Geo training run, so compare the cells' code only.
     module = builder()
-    assert NOTEBOOK.read_text(encoding="utf-8") == module.gpu.render(module.build())
+    built = {c["id"]: "".join(c["source"]) if isinstance(c["source"], list) else c["source"]
+             for c in json.loads(module.gpu.render(module.build()))["cells"]}
+    assert cells() == built
 
 
 def test_code_cells_are_valid_python_without_colab():

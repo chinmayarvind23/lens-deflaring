@@ -138,8 +138,8 @@ def crop_box(mask, pad=10):
             min(int(xs.max()) + pad + 1, mask.shape[1]), min(int(ys.max()) + pad + 1, mask.shape[0]))
 
 
-def sheets(bundle, outputs, models, seed_dir, out):
-    keys = sorted(p.stem for p in (bundle / "input").glob("*.png"))
+def sheets(bundle, outputs, models, seed_dir, out, only=None):
+    keys = sorted(p.stem for p in (bundle / "input").glob("*.png") if only is None or p.stem in only)
     columns = ["input", *models, "target"]
 
     def path(column, key):
@@ -183,10 +183,13 @@ def main():
     parser.add_argument("--outputs", type=Path, help="Folder with <model>/<seed_dir>/restored images, for sheets")
     parser.add_argument("--seed_dir", default="seed42")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--groups", nargs="+", help="Only report these splits.json groups (default: all)")
+    parser.add_argument("--sheet_group", help="Limit the figure sheets to this group's photos")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     splits = json.loads((args.bundle / "splits.json").read_text())
-    groups = {name: keys for name, keys in splits.items() if isinstance(keys, list)}
+    groups = {name: keys for name, keys in splits.items() if isinstance(keys, list)
+              and (not args.groups or name in args.groups)}
     data = {model: load_model(args.eval_dir / model) for model in args.models}
     rng = np.random.default_rng(SEED)
 
@@ -283,8 +286,9 @@ def main():
                                        for r in text_rows]), ""]
     (args.out / "report.md").write_text("\n".join(report) + "\n", encoding="utf-8")
     if args.outputs:
+        only = set(splits[args.sheet_group]) if args.sheet_group else None
         sheets(args.bundle, args.outputs, [m for m in args.models if (args.outputs / m).is_dir()],
-               args.seed_dir, args.out)
+               args.seed_dir, args.out, only)
     print(f"Wrote {args.out / 'report.md'} and tables for groups: {', '.join(groups)}")
 
 

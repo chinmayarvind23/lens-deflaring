@@ -3,8 +3,8 @@
 # Prefer a separate evaluation environment: pyiqa also installs unrelated toolbox
 # dependencies (datasets, facexlib, etc.). Constraints preserve core training pins.
 -c requirements-controlnet.txt
-torch==2.5.1
-torchvision==0.20.1
+# torch and torchvision are installed first for the GPU (2.5.1 cu124, or 2.7.1 cu128 on RTX 50xx);
+# see scripts/final_evaluation.sh.
 lpips==0.1.4
 pillow-heif>=0.18,<1
 # 0.1.15 accepts transformers4.38.0; older releases pin4.37.2 and current main
