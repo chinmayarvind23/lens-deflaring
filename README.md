@@ -2,121 +2,83 @@
 
 **Location-Aware Nighttime Text Enhancement and Restoration Network**
 
-This repository contains code for nighttime street-sign restoration using LUCID, ControlNet fine-tuning, and learned geographic guidance. The objective is to remove lens flare while preserving sign text, numbers, and symbols.
+LANTERN studies how to remove lens flare from nighttime photographs while preserving the text, numbers, and symbols on street signs. A sharper image still counts as a failed restoration if it changes a speed limit.
 
-**Chinmay Arvind and Prashant Rao** · CSCI 5561
+**Chinmay Arvind and Prashant Rao** · CSCI 5561 · [Project proposal](docs/CSCI%205561%20Project%20Proposal.pdf)
 
-[Project proposal](docs/CSCI%205561%20Project%20Proposal.pdf)
+[Demo](notebooks/demo.ipynb) · [Data preparation](data_pipeline/README.md) · [Evaluation guide](docs/evaluation.md)
 
-## Method
+## Models
 
-LANTERN extends [LUCID](https://github.com/frakenation/LUCID) with a trainable ControlNet branch:
+LANTERN keeps [LUCID](https://github.com/frakenation/LUCID) frozen and trains a [ControlNet](https://arxiv.org/abs/2302.05543) branch copied from the encoder and middle block of LUCID’s SD-Turbo denoising U-Net. Zero-initialized 1×1 convolutions feed the branch’s outputs into the frozen U-Net. Training combines full-image MSE and LPIPS with extra weight on errors inside sign regions.
 
-- **Frozen backbone:** LUCID's flare-disentanglement network, VAE, text encoder, and original denoising U-Net.
-- **ControlNet:** A copy of the denoising U-Net's encoder and middle block, connected to the frozen model through zero-initialized 1×1 convolutions.
-- **Geographic guidance:** A frozen [OSMGraphCLIP](https://github.com/d-michail/osmgraphclip) coordinate encoder produces a 256-dimensional location embedding. A learned projection conditions the trainable ControlNet branch.
+| Model | Training data and guidance | Released checkpoint | Step |
+|---|---|---|---:|
+| Base LUCID | Pretrained restoration baseline | Base weights only | — |
+| Run 2 | 276 pairs from 46 night photos, each with six flare variants | `run2.pt` | 500 |
+| Run 4 | Synthetic nighttime scenes from the Mapillary Traffic Sign Dataset and Argoverse 2 | `run4.pt` | 1,000 |
+| Geo | Argoverse 2 scenes with 256-dimensional [OSMGraphCLIP](https://github.com/d-michail/osmgraphclip) location embeddings | `geo.pt` | 1,000 |
+| Run 5 | Run 4 data with a sign mask as a fourth input channel and an extra loss on sign edges | `run5.pt` | 3,000 |
 
-Training uses paired input and target images with MSE and LPIPS losses, plus optional sign-region supervision. Standard and geographic variants use the same restoration backbone.
+Geo encodes the camera’s GPS coordinates with a frozen location encoder. A learned projection conditions the ControlNet branch. Geo and Run 4 use different training sets, so their scores alone cannot isolate the effect of location. The [location test](scripts/location_test.py) measures how predictions change when the same model receives different coordinates.
 
-## Google Colab
+## Run the benchmark
 
-| Variant | Notebook |
-|---|---|
-| ControlNet fine-tuning | [Standard notebook](notebooks/LUCID_ControlNet_Colab.ipynb) |
-| ControlNet with geographic guidance | [Geographic notebook](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb) |
+Run the [evaluation script](scripts/final_evaluation.sh) from the repository root on Linux with Python 3, pip, Git, curl, and an NVIDIA GPU. The script checks for at least 11,000 MiB of GPU memory. The project used a 40 GB A100.
 
-1. Open a notebook in Colab and select a GPU runtime.
-2. Set the dataset path and input/target folder names in the configuration cell.
-3. For geographic training, supply input-image GPS metadata or a `locations.csv`.
-4. Select **Run all** and authorize Google Drive access when prompted.
-
-The notebooks clone the repositories, install dependencies, download pretrained weights, prepare data, and fine-tune at **512×512** by default.
-
-Checkpoints, logs, and previews are saved in timestamped folders under `MyDrive/lucid-controlnet-runs/` or `MyDrive/lucid-geographic-runs/`. The final cell also exports `MyDrive/lucid/artifacts/artifacts.zip`; subsequent exports replace this ZIP.
-
-## Data
-
-Provide aligned input and target images in separate folders. Pairs match by relative path without the extension.
-
-```text
-data/
-  train/
-    input/scene_001.jpg
-    gt/scene_001.png
-    mask/scene_001.png       # optional sign mask
-    locations.csv           # geographic variant
-  val/
-    input/scene_101.jpg
-    gt/scene_101.png
-    locations.csv
+```bash
+bash scripts/final_evaluation.sh
 ```
 
-For Colab, configure the target folder name if it differs from the default `output/`. Geographic CSVs use the following format, with actual capture coordinates:
+The script sets up separate Python environments, downloads and verifies the weights, and runs all five models at 512×512 in FP32. Seed 42 supplies the main scores. Seeds 43 and 44 provide additional predictions for measuring variation. Open `runs/final-eval/report/tables.txt` for the tables or `runs/final-eval/report/report.md` for paired comparisons against base LUCID.
 
-```csv
-key,latitude,longitude
-scene_001,44.9778,-93.2650
+The [evaluation bundle](test_data/eval56_v2.zip) contains 56 photographs from Minneapolis and Phoenix. **Only 10 photos were unseen by all five models.** Run 2 trained on augmented versions of the other 46. Use the `unseen_by_all_models` split to compare generalization across all five models.
+
+The reference images combine LUCID outputs with repaired sign regions. The bundle includes 47 nonempty sign masks. Flare masks estimate glare from brightness differences between inputs and references.
+
+The [evaluator](evaluate_restoration.py) reports PSNR, SSIM, LPIPS, sign-region PSNR, PSNRflare, MUSIQ, NIQE, and BRISQUE. To measure character error rate and exact sign-text matches, supply [verified transcripts and sign boxes](docs/evaluation.md). The bundle omits these annotations, so the default benchmark skips text scoring.
+
+## Restore images
+
+For standalone inference, the following example uses Python 3.11 on Linux with CUDA 12.4. Run it from the repository root. The download script places base weights in `code/LUCID/checkpoints/` and the four trained branches in `checkpoints/`.
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
+python -m pip install -r requirements-controlnet.txt
+bash data_pipeline/fetch/fetch_weights.sh all
 ```
 
-Keep images of the same physical sign or location in the same dataset split, including augmented copies. Local datasets, pretrained weights, and training artifacts are excluded from Git.
+Place photographs in `data/input/` to compare Run 2 with base LUCID.
 
-## Local setup
-
-From the project root on Windows with Python 3.11:
-
-```powershell
-git submodule update --init --recursive
-py -3.11 -m venv .venv
-.venv/Scripts/python.exe -m pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cu124
-.venv/Scripts/python.exe -m pip install -r requirements-controlnet.txt
-.venv/Scripts/python.exe scripts/download_checkpoints.py
+```bash
+python infer_controlnet.py --input_dir data/input --output_dir runs/preview \
+  --controlnet_checkpoint checkpoints/run2.pt --mixed_precision fp16 --save_baseline
 ```
 
-On Linux, use `python3.11` and `.venv/bin/python`.
+The script saves predictions in `runs/preview/restored/` and baseline images in `runs/preview/baseline/`. It processes each image at 512×512 by default and resizes the output to the original dimensions. Omit `--controlnet_checkpoint` and `--save_baseline` to run base LUCID alone.
 
-### Fine-tuning
+- **Geo** requires `--geo_embedding_dim 256 --geo_embeddings_dir PATH`. Generate one vector per image with [prepare_geo_embeddings.py](scripts/prepare_geo_embeddings.py).
+- **Run 5** requires `--mask_hint --mask_dir PATH`. Images without a matching mask receive an empty mask.
 
-```powershell
-.venv/Scripts/python.exe train_controlnet.py --input_dir data/train/input --target_dir data/train/gt --val_dir data/val --output_dir runs/signs --resolution 512 --batch_size 1 --gradient_accumulation_steps 4 --learning_rate 5e-6 --mixed_precision fp16 --gradient_checkpointing --max_steps 1000
+The [demo notebook](notebooks/demo.ipynb) displays the input, base LUCID, Run 2, Run 4, and reference side by side. In the first code cell, point `CHECKPOINTS` to `checkpoints/run2.pt` and `checkpoints/run4.pt`. Set `DATA_ROOT` to a folder containing `input/`, `output/`, `val/input/`, and `val/output/`. Choose `IMAGE_NAME` or set it to `None` for the first pair, then select **Run All**.
+
+## Fine-tune
+
+The [data guide](data_pipeline/README.md) covers real-photo target preparation, synthetic nighttime rendering, and dataset downloads. The synthetic workflow places [Flare7K++](https://github.com/ykdai/Flare7K) patterns at detected light sources. The [manual augmentation guide](docs/flare_augmentation.md) covers flare color, placement, and review.
+
+With the model environment active and base weights installed, choose a preset in [train_run.sh](scripts/train_run.sh). The Geo preset fetches the original 1,185 training and 72 validation pairs and prepares location embeddings automatically. The training runs used GPUs with 40–48 GB of memory.
+
+```bash
+bash scripts/train_run.sh geo
 ```
 
-Omit `--val_dir` when validation pairs are unavailable. Add `--mask_dir data/train/mask --lambda_sign 5 --lambda_outside 1` for sign-region supervision. Geographic embedding preparation is included in the geographic notebook and available locally through [prepare_geo_embeddings.py](scripts/prepare_geo_embeddings.py).
+Use `run2`, `run4`, or `run5` in place of `geo` after preparing the corresponding dataset. Run 2 trains for 1,000 steps and the benchmark uses its step-500 checkpoint. Rebuilding the Run 4 and Run 5 datasets can produce small differences in sign masks.
 
-Checkpoints store ControlNet weights and configuration; the pretrained base weights remain required. `--max_steps` counts optimizer updates. Loading a checkpoint for training starts a new optimizer.
+For custom training, use [train_controlnet.py](train_controlnet.py) or a notebook below. The notebooks pair images in `input/` and `output/` by relative path without the extension. Supply optional sign masks in `mask/`. Geographic notebooks accept EXIF GPS or a `locations.csv` with columns `key,latitude,longitude`.
 
-### Inference
-
-```powershell
-.venv/Scripts/python.exe infer_controlnet.py --input_dir data/test/input --controlnet_checkpoint runs/signs/controlnet-001000.pt --output_dir runs/signs-test --mixed_precision fp16 --save_baseline
-```
-
-Outputs are written to `restored/` and, with `--save_baseline`, `baseline/`. Omit `--controlnet_checkpoint` to run base LUCID. Geographic checkpoints also require matching location embeddings. Inference processes images at the configured square resolution and resizes outputs to their original dimensions.
-
-## Evaluation
-
-```powershell
-.venv/Scripts/python.exe evaluate_restoration.py --ground_truth data/test/gt --generated runs/signs-test/restored --output_dir runs/signs-evaluation
-```
-
-The evaluator supports PSNR, SSIM, LPIPS, masked PSNRflare, character error rate, exact sign-text matching, and optional MUSIQ, NIQE, and BRISQUE. Incorrect sign text or speed-limit values flag failure regardless of image-quality scores.
-
-Additional inputs enable flare residual measurements, sign coverage, and repeated-prediction dispersion. These diagnostics do not provide calibrated restoration confidence. See the [evaluation guide](docs/evaluation.md) for dependencies, masks, annotations, metric conventions, and report formats.
-
-## Synthetic flare augmentation
-
-[augment_flares.py](scripts/augment_flares.py) applies Flare7K++ patterns with light-color matching and manual candidate review. See the [augmentation guide](docs/flare_augmentation.md) for generation and approval commands.
-
-## Tests
-
-```powershell
-.venv/Scripts/python.exe -m pytest tests -q
-```
-
-## References
-
-- [LUCID: Learning Unified Control for Image Deflaring and Exposure Mastery in Nighttime Photography](https://github.com/frakenation/LUCID)
-- [ControlNet: Adding Conditional Control to Text-to-Image Diffusion Models](https://arxiv.org/abs/2302.05543)
-- [OSMGraphCLIP: Learning Global Location Representations from OpenStreetMap Graphs](https://github.com/d-michail/osmgraphclip)
-- [Flare7K / Flare7K++](https://github.com/ykdai/Flare7K)
-
-Upstream models, code, and datasets retain their respective licenses.
+| Training environment | Standard ControlNet | Geographic guidance |
+|---|---|---|
+| Google Colab | [Standard Colab](notebooks/LUCID_ControlNet_Colab.ipynb) | [Geographic Colab](notebooks/LUCID_ControlNet_Geographic_Colab.ipynb) |
+| Jupyter on a GPU machine | [Standard GPU](notebooks/LUCID_ControlNet_GPU.ipynb) | [Geographic GPU](notebooks/LUCID_ControlNet_Geographic_GPU.ipynb) |
