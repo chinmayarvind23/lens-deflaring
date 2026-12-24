@@ -48,9 +48,9 @@ for name in RUN2_URL RUN4_URL GEO_URL RUN5_URL; do
     [ -n "${!name}" ] || { echo "Fill in $name at the top of $0"; exit 1; }
 done
 
-step "Repository and LUCID submodule"
-git log --oneline -1
-git submodule update --init --recursive
+step "Repository and LUCID"
+git log --oneline -1 2>/dev/null || echo "plain copy (not a git checkout)"
+bash data_pipeline/fetch/fetch_lucid.sh
 
 step "Python environments (uv; model env as in the GPU notebook, separate evaluation env)"
 python3 -m pip install --quiet uv
@@ -92,14 +92,19 @@ fetch() {  # fetch URL DEST [SHA256]; uses checkpoints/<name> from fetch_weights
 }
 
 step "Downloads"
-echo "$BUNDLE_SHA  test_data/eval56_v2.zip" | sha256sum -c
-[ -d "$WORK/eval61" ] || python3 -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
-    test_data/eval56_v2.zip "$WORK"   # the folder inside is named eval61 (the bundle format), holding 56 photos
+# The repository holds the test set as test_data/eval56_v2.zip; the submitted zip has it unpacked in test_data/.
+if [ -f test_data/eval56_v2.zip ]; then
+    echo "$BUNDLE_SHA  test_data/eval56_v2.zip" | sha256sum -c
+    [ -d "$WORK/eval61" ] || python3 -c "import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" \
+        test_data/eval56_v2.zip "$WORK"   # the folder inside is named eval61 (the bundle format), holding 56 photos
+    BUNDLE="$WORK/eval61"
+else
+    BUNDLE="$REPO/test_data"
+fi
 fetch "$RUN2_URL" "$WORK/checkpoints/run2.pt" "$RUN2_SHA"
 fetch "$RUN4_URL" "$WORK/checkpoints/run4.pt" "$RUN4_SHA"
 fetch "$GEO_URL"  "$WORK/checkpoints/geo.pt" "$GEO_SHA"
 fetch "$RUN5_URL" "$WORK/checkpoints/run5.pt" "$RUN5_SHA"
-BUNDLE="$WORK/eval61"
 echo "Photos: $(ls "$BUNDLE/input" | wc -l)"
 
 step "LUCID and SD-Turbo weights"
@@ -199,7 +204,7 @@ step "Report tables and brightness check"
 "$EVAL_PY" scripts/brightness_check.py --bundle "$BUNDLE" --outputs "$WORK/outputs" --seed_dir "seed${SEED_LIST[0]}" \
     --out "$WORK/report/brightness_check.json"
 cp "$BUNDLE/splits.json" "$BUNDLE/manifest.json" "$WORK/report/"
-git rev-parse HEAD > "$WORK/report/repository_revision.txt"
+{ git rev-parse HEAD 2>/dev/null || echo "plain copy (not a git checkout)"; } > "$WORK/report/repository_revision.txt"
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader > "$WORK/report/gpu.txt"
 
 step "Pack"

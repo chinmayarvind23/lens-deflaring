@@ -1,16 +1,14 @@
-# LANTERN
-
-**Location-Aware Nighttime Text Enhancement and Restoration Network**
+# Lens Flare Removal for Nighttime Street Sign Readability
 
 This repository contains code for nighttime street-sign restoration using LUCID, ControlNet fine-tuning, and learned geographic guidance. The objective is to remove lens flare while preserving sign text, numbers, and symbols.
 
 **Chinmay Arvind and Prashant Rao** · CSCI 5561
 
-[Project proposal](docs/CSCI%205561%20Project%20Proposal.pdf)
-
 ## Method
 
-LANTERN extends [LUCID](https://github.com/frakenation/LUCID) with a trainable ControlNet branch:
+![System architecture: frozen LUCID with the trainable ControlNet branch](docs/figures/system_architecture.png)
+
+This project extends [LUCID](https://github.com/frakenation/LUCID) with a trainable ControlNet branch:
 
 - **Frozen backbone:** LUCID's flare-disentanglement network, VAE, text encoder, and original denoising U-Net.
 - **ControlNet:** A copy of the denoising U-Net's encoder and middle block, connected to the frozen model through zero-initialized 1×1 convolutions.

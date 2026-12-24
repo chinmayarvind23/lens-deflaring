@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 WHAT=${1:-all}
 if [ "$WHAT" = base ] || [ "$WHAT" = all ]; then
-    git submodule update --init code/LUCID
+    bash data_pipeline/fetch/fetch_lucid.sh
     # Same pinned revisions as training and the final evaluation.
     python3 scripts/download_checkpoints.py --output_dir code/LUCID/checkpoints \
         --sd_revision b261bac6fd2cf515557d5d0707481eafa0485ec2 --lucid_revision 7f6e930c46a6cae252a092a7d2245af17616b6f7

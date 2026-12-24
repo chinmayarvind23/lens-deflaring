@@ -21,7 +21,8 @@ slightly different lights under other versions, and the rendered images change w
 | `fetch/fetch_flare7k.sh` | Flare7K++ compound flare patterns (about 4 GB) | `data/Flare7Kpp/` |
 | `fetch/fetch_day2night.sh` | SamsungLabs/day-to-night at commit `797ca95` (relighting code and night illuminants) | `data/day-to-night/` |
 | `fetch/fetch_mtsd.sh` | MTSD v2 annotations, the sign list and the index of the remote image zips | `data/mtsd/` |
-| `fetch/fetch_weights.sh base` | SD-Turbo and LUCID weights | `code/LUCID/checkpoints/` |
+| `fetch/fetch_lucid.sh` | LUCID's code at commit `5213434` (the submodule in a git checkout, cloned otherwise) | `code/LUCID/` |
+| `fetch/fetch_weights.sh base` | LUCID's code, then the SD-Turbo and LUCID weights | `code/LUCID/checkpoints/` |
 | `fetch/fetch_weights.sh ours` | Our four ControlNet branches (runs 2, 4, Geo and 5), checksums verified | `checkpoints/` |
 | `fetch/fetch_geo_trainset.sh` | The exact Geo training set (`data_v4_geo`, 1,185 + 72 pairs, 766 MB), checksum verified | `data/data_v4_geo/` |
 | `fetch/fetch_osmgraphclip.sh` | OSMGraphCLIP at commit `7c28143` (location vectors for the Geo run) | `data/osmgraphclip/` |
@@ -34,6 +35,8 @@ Only the 121 MB annotations zip is downloaded. Later, each image is read on its 
 Argoverse 2 needs no account. Its files are on a public S3 bucket and are fetched during `run_synthetic.sh`.
 
 ## Synthetic pairs (runs 4, Geo and 5)
+
+![Synthetic data pipeline](figures/pipeline_synthetic.png)
 
 ```bash
 bash data_pipeline/run_synthetic.sh            # all steps
@@ -69,6 +72,8 @@ Code: `synthetic/mtsd.py`, `argoverse.py`, `lights.py`, `day2night.py`, `flares.
 The flare code is shared with `scripts/augment_flares.py` and `scripts/make_flare_variants.py`.
 
 ## Real-photo pairs (run 2 and the test set)
+
+![Real-photo data pipeline](figures/pipeline_real.png)
 
 Put the original night photos in `data/real/photos/`. Ours are 52 from Minneapolis and 9 from Phoenix. Then run:
 
