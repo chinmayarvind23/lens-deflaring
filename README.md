@@ -1,6 +1,8 @@
 # Lens Flare Removal for Nighttime Street Sign Readability
 
-This project studies how to remove lens flare from nighttime photographs while preserving the text, numbers, and symbols on street signs. A sharper image still counts as a failed restoration if it changes a speed limit.
+A model can clean up the glare around a speed limit sign and still change a 35 to a 55. We wanted to see how much of the flare we could remove while keeping the text, numbers, and symbols on the sign intact.
+
+We compared [LUCID](https://github.com/frakenation/LUCID) against four ControlNet variants on 56 nighttime photos from Minneapolis and Phoenix. We measured restoration quality across the full image and separately on the signs, where a few pixels can change what a driver reads.
 
 **Chinmay Arvind and Prashant Rao** · CSCI 5561
 
@@ -10,7 +12,9 @@ This project studies how to remove lens flare from nighttime photographs while p
 
 ![System architecture: frozen LUCID with the trainable ControlNet branch](docs/figures/system_architecture.png)
 
-We keep [LUCID](https://github.com/frakenation/LUCID) frozen and train a [ControlNet](https://arxiv.org/abs/2302.05543) branch copied from the encoder and middle block of LUCID’s SD-Turbo denoising U-Net. Zero-initialized 1×1 convolutions feed the branch’s outputs into the frozen U-Net. Training combines full-image MSE and LPIPS with extra weight on errors inside sign regions.
+We froze LUCID and trained a [ControlNet](https://arxiv.org/abs/2302.05543) branch initialized from the encoder and middle block of its SD-Turbo U-Net. Zero-initialized 1×1 convolutions let us start with LUCID’s original predictions and learn corrections during training.
+
+A street sign takes up a small fraction of the frame. To give errors on the sign more weight, we added a sign-region loss alongside full-image MSE and LPIPS. Run 5 also feeds the sign mask directly into the model and penalizes errors along sign edges.
 
 | Model | Training data and guidance | Released checkpoint | Step |
 |---|---|---|---:|
@@ -20,27 +24,38 @@ We keep [LUCID](https://github.com/frakenation/LUCID) frozen and train a [Contro
 | Geo | Argoverse 2 scenes with 256-dimensional [OSMGraphCLIP](https://github.com/d-michail/osmgraphclip) location embeddings | `geo.pt` | 1,000 |
 | Run 5 | Run 4 data with a sign mask as a fourth input channel and an extra loss on sign edges | `run5.pt` | 3,000 |
 
-Geo encodes the camera’s GPS coordinates with a frozen location encoder. A learned projection conditions the ControlNet branch. Geo and Run 4 use different training sets, so their scores alone cannot isolate the effect of location. The [location test](scripts/location_test.py) measures how predictions change when the same model receives different coordinates.
+**Does location help?** Geo uses a frozen encoder to turn GPS coordinates into a 256-dimensional vector, then learns a projection into ControlNet. Run 4 and Geo trained on different data, so comparing their scores mixes two effects. The [location test](scripts/location_test.py) holds the image and model fixed and changes only the coordinates to see how much the prediction moves.
 
 ## Run the benchmark
 
-Run the [evaluation script](scripts/final_evaluation.sh) from the repository root on Linux with Python 3, pip, Git, curl, and an NVIDIA GPU. The script checks for at least 11,000 MiB of GPU memory. The project used a 40 GB A100.
+From the repo root, run the [evaluation script](scripts/final_evaluation.sh) on Linux with Python 3, pip, Git, curl, and an NVIDIA GPU. The script checks for at least 11,000 MiB of GPU memory. We used a 40 GB A100.
 
 ```bash
 bash scripts/final_evaluation.sh
 ```
 
-The script sets up separate Python environments, downloads and verifies the weights, and runs all five models at 512×512 in FP32. Seed 42 supplies the main scores. Seeds 43 and 44 provide additional predictions for measuring variation. Open `runs/final-eval/report/tables.txt` for the tables or `runs/final-eval/report/report.md` for paired comparisons against base LUCID.
+The script creates separate model and evaluation environments, verifies the downloaded weights, and runs all five models at 512×512 in FP32. It scores seed 42 and uses seeds 43 and 44 to measure how much the output varies across runs.
 
-The [evaluation bundle](test_data/eval56_v2.zip) contains 56 photographs from Minneapolis and Phoenix. **Only 10 photos were unseen by all five models.** Run 2 trained on augmented versions of the other 46. Use the `unseen_by_all_models` split to compare generalization across all five models.
+Open `runs/final-eval/report/tables.txt` for the scores and `runs/final-eval/report/report.md` for paired comparisons against LUCID.
 
-The reference images combine LUCID outputs with repaired sign regions. The bundle includes 47 nonempty sign masks. Flare masks estimate glare from brightness differences between inputs and references.
+### How to read the results
 
-The [evaluator](evaluate_restoration.py) reports PSNR, SSIM, LPIPS, sign-region PSNR, PSNRflare, MUSIQ, NIQE, and BRISQUE. To measure character error rate and exact sign-text matches, supply [verified transcripts and sign boxes](docs/evaluation.md). The bundle omits these annotations, so the default benchmark skips text scoring.
+**Use the 10 held-out photos to compare all five models.** Run 2 trained on augmented versions of 46 of the 56 photos in the [evaluation bundle](test_data/eval56_v2.zip). The `unseen_by_all_models` split contains the remaining 10.
+
+We used LUCID outputs with repaired sign regions as references. The bundle includes 47 nonempty sign masks. We estimated flare masks from brightness differences between each input and its reference.
+
+| What we check | How we measure it |
+|---|---|
+| How closely the restoration matches the reference | PSNR, SSIM, LPIPS |
+| Where the model makes errors | Sign-region PSNR and PSNRflare |
+| Image quality without a reference | MUSIQ, NIQE, BRISQUE |
+| Whether the sign still says the same thing | Character error rate and exact text match, when annotated |
+
+**The default benchmark skips text scoring.** Sign-region PSNR measures pixel differences. It can’t tell you whether the speed limit is correct. To score the text, give the [evaluator](evaluate_restoration.py) [verified transcripts and sign boxes](docs/evaluation.md) and use OCR or supply predicted text.
 
 ## Restore images
 
-For standalone inference, the following example uses Python 3.11 on Linux with CUDA 12.4. Run it from the repository root. The download script places base weights in `code/LUCID/checkpoints/` and the four trained branches in `checkpoints/`.
+For a side-by-side comparison on your own photos, set up Python 3.11 on Linux with CUDA 12.4. Run these commands from the repo root. The weights go into `code/LUCID/checkpoints/` for LUCID and `checkpoints/` for the four trained branches.
 
 ```bash
 python3.11 -m venv .venv
@@ -66,7 +81,7 @@ The [demo notebook](notebooks/demo.ipynb) displays the input, base LUCID, Run 2,
 
 ## Fine-tune
 
-The [data guide](data_pipeline/README.md) covers real-photo target preparation, synthetic nighttime rendering, and dataset downloads. The synthetic workflow places [Flare7K++](https://github.com/ykdai/Flare7K) patterns at detected light sources. The [manual augmentation guide](docs/flare_augmentation.md) covers flare color, placement, and review.
+We prepared two kinds of training pairs. For real photos, we repaired the sign regions in the restoration targets. For synthetic scenes, we rendered nighttime views and placed [Flare7K++](https://github.com/ykdai/Flare7K) patterns at detected light sources. The [data guide](data_pipeline/README.md) covers downloads and preparation. The [augmentation guide](docs/flare_augmentation.md) explains how to adjust flare color and placement.
 
 With the model environment active and base weights installed, choose a preset in [train_run.sh](scripts/train_run.sh). The Geo preset fetches the original 1,185 training and 72 validation pairs and prepares location embeddings automatically. The training runs used GPUs with 40–48 GB of memory.
 
